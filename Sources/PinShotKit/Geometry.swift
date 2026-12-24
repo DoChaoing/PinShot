@@ -39,6 +39,11 @@ package struct CaptureGeometry {
         CGRect(x: screen.minX + selection.minX, y: screen.maxY - selection.maxY,
                width: selection.width, height: selection.height)
     }
+
+    func aligned(_ rect: CGRect) -> CGRect? {
+        pixelRect(rect)?.applying(CGAffineTransform(scaleX: screen.width / pixels.width,
+                                                  y: screen.height / pixels.height))
+    }
 }
 
 package struct Selection {
@@ -77,6 +82,11 @@ package struct Selection {
 
     package init(size: CGSize) {
         bounds = CGRect(origin: .zero, size: size)
+    }
+
+    mutating func replace(_ area: CGRect) {
+        guard !isDragging else { return }
+        rect = area.intersection(bounds)
     }
 
     func handle(at point: CGPoint) -> Handle? {

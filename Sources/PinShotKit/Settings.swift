@@ -18,7 +18,14 @@ enum ScreenAccess {
         NSApp.activate()
         let alert = NSAlert()
         alert.messageText = "截图需要屏幕录制权限"
-        alert.informativeText = "请在「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中允许 PinShot，然后退出并重新打开应用。\n\nPinShot 只在你触发截图时读取鼠标所在的屏幕，不录音。剪贴板贴图无需此权限。"
+        alert.informativeText = """
+        请在「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中允许 PinShot，然后退出并重新打开应用。
+
+        如果升级后开关已打开却仍然提示，请移除列表中的旧条目，再用「＋」添加当前应用：
+        \(Bundle.main.bundleURL.path)
+
+        PinShot 只在你触发截图时读取屏幕，不录音。剪贴板贴图无需此权限。
+        """
         alert.addButton(withTitle: "打开系统设置")
         alert.addButton(withTitle: "稍后")
         if alert.runModal() == .alertFirstButtonReturn,
@@ -89,20 +96,24 @@ private struct SettingsView: View {
     @ObservedObject var keys: HotKeys
     let login: LoginItem
     @Environment(\.colorScheme) private var appearance
-    private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.0" }
-    private var surface: Color { appearance == .dark ? .white.opacity(0.055) : .white.opacity(0.94) }
+    private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.0" }
+    private var backdrop: Color {
+        appearance == .dark ? Color(red: 0.105, green: 0.115, blue: 0.145) : Color(red: 0.949, green: 0.958, blue: 0.976)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 10) {
                 Image(nsImage: NSApp.applicationIconImage)
-                    .resizable().frame(width: 62, height: 62)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("PinShot").font(.system(size: 24, weight: .bold, design: .rounded))
-                        Text(version).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    .resizable().frame(width: 64, height: 64)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text("PinShot").font(.system(size: 25, weight: .bold, design: .rounded))
+                        Text("v\(version)").font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.blue).padding(.horizontal, 7).padding(.vertical, 3)
+                            .background(.blue.opacity(0.1), in: Capsule())
                     }
-                    Text("本地截图与贴图").font(.system(size: 13)).foregroundStyle(.secondary)
+                    Text("截图  ·  标注  ·  置顶贴图").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button {
@@ -110,19 +121,18 @@ private struct SettingsView: View {
                     ScreenAccess.ensure(showSuccess: true)
                 } label: {
                     Label("录屏权限…", systemImage: "lock.shield")
-                        .padding(.horizontal, 4).padding(.vertical, 3)
+                        .font(.system(size: 12, weight: .medium)).padding(.horizontal, 3)
                 }
+                .controlSize(.large)
                 .help("检查或申请截图所需的录屏权限")
             }
             .padding(.leading, -6)
 
-            LoginItemRow(login: login, endRecording: keys.cancelRecording)
-                .background(surface, in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.08), lineWidth: 0.7))
+            card { LoginItemRow(login: login, endRecording: keys.cancelRecording) }
 
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 9) {
                 HStack {
-                    Text("全局快捷键").font(.system(size: 14, weight: .semibold))
+                    heading("全局快捷键", symbol: "keyboard", tint: .blue)
                     Spacer()
                     Button { keys.apply(Shortcut.defaults) } label: {
                         Label("恢复默认", systemImage: "arrow.counterclockwise")
@@ -131,60 +141,84 @@ private struct SettingsView: View {
                     .disabled(keys.shortcuts == Shortcut.defaults && keys.recording == nil)
                     .help("⌃⇧S 截图，⌃⇧V 贴图，⌃⇧H 隐藏或显示")
                 }
-                VStack(spacing: 0) {
-                    ForEach(Command.allCases) { command in
-                        if command != .capture { Divider().padding(.leading, 60) }
-                        ShortcutRow(command: command, keys: keys)
+                .padding(.horizontal, 3)
+                card {
+                    VStack(spacing: 0) {
+                        ForEach(Command.allCases) { command in
+                            if command != .capture { Divider().padding(.leading, 60) }
+                            ShortcutRow(command: command, keys: keys)
+                        }
                     }
                 }
-                .background(surface, in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.08), lineWidth: 0.7))
-                .shadow(color: .black.opacity(0.035), radius: 4, y: 2)
                 Group {
                     if let warning = keys.warning {
                         Label(warning, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     } else if keys.recording != nil {
                         Text("按下新组合键，Esc 取消，⌫ 清除。").foregroundStyle(.tint)
                     } else {
-                        Text("点击按键即可修改。⌃ 是 Control，⇧ 是 Shift。")
+                        Text("点击按键即可修改。⌃ Control   ⇧ Shift   ⌥ Option   ⌘ Command")
                     }
                 }
                 .font(.system(size: 12)).foregroundStyle(.secondary).frame(minHeight: 17)
                 .padding(.leading, 2)
             }
 
-            HStack(alignment: .top, spacing: 22) {
-                guide("框选后", [("复制", "回车"), ("编辑图片", "⌘ E"), ("置顶贴图", "⌘ T"), ("保存 PNG", "⌘ S")])
-                Divider()
-                guide("操作贴图", [("缩放", "滚动或捏合"), ("不透明度", "⌥ + 滚动"), ("编辑与保存", "右键"), ("关闭", "双击")])
+            HStack(alignment: .top, spacing: 12) {
+                guide("截图标注", symbol: "pencil.tip", tint: .blue,
+                      [("切换工具", "1 – 7"), ("调整选区", "V"), ("显隐工具栏", "Tab"),
+                       ("撤销 / 重做", "⌘Z / ⇧⌘Z"), ("复制 / 贴图", "回车 / ⌘T")])
+                guide("操作贴图", symbol: "pin.fill", tint: .teal,
+                      [("缩放", "滚动或捏合"), ("不透明度", "⌥ + 滚动"),
+                       ("图片编辑", "右键 / ⌘E"), ("保存 PNG", "⌘S"), ("关闭贴图", "双击")])
             }
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 2)
-            .padding(.top, 4)
-            Divider()
             Label("仅在操作时读取屏幕或剪贴板，不保留历史记录。", systemImage: "lock")
-                .font(.system(size: 12)).foregroundStyle(.secondary)
+                .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
         }
-        .padding(.horizontal, 26)
-        .padding(.top, 2)
-        .padding(.bottom, 20)
-        .frame(width: 524, alignment: .leading)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .padding(.horizontal, 24)
+        .padding(.top, 5)
+        .padding(.bottom, 17)
+        .frame(width: 536, alignment: .leading)
+        .background(alignment: .top) {
+            LinearGradient(colors: [.blue.opacity(0.105), .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: 225)
+        }
+        .background(backdrop)
     }
 
-    private func guide(_ title: String, _ entries: [(String, String)]) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Text(title).font(.system(size: 14, weight: .semibold)).padding(.bottom, 2)
-            ForEach(entries.indices, id: \.self) { i in
-                HStack {
-                    Text(entries[i].0).foregroundStyle(.secondary)
-                    Spacer()
-                    Text(entries[i].1).fontWeight(.medium)
-                }
-                .font(.system(size: 12))
-            }
+    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+        return content()
+            .background(Color.white.opacity(appearance == .dark ? 0.065 : 0.94), in: shape)
+            .overlay(shape.strokeBorder(.primary.opacity(0.075), lineWidth: 0.8))
+            .shadow(color: .black.opacity(appearance == .dark ? 0.11 : 0.045), radius: 6, y: 2)
+    }
+
+    private func heading(_ title: String, symbol: String, tint: Color) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: symbol).foregroundStyle(tint)
+            Text(title)
         }
-        .frame(maxWidth: .infinity)
+        .font(.system(size: 14, weight: .semibold))
+    }
+
+    private func guide(_ title: String, symbol: String, tint: Color, _ entries: [(String, String)]) -> some View {
+        card {
+            VStack(alignment: .leading, spacing: 8) {
+                heading(title, symbol: symbol, tint: tint).padding(.bottom, 4)
+                ForEach(entries.indices, id: \.self) { i in
+                    HStack {
+                        Text(entries[i].0).foregroundStyle(.secondary)
+                        Spacer(minLength: 4)
+                        Text(entries[i].1).fontWeight(.medium)
+                    }
+                    .font(.system(size: 12))
+                }
+            }
+            .padding(.vertical, 14)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity)
+        }
     }
 }
 

@@ -3,15 +3,21 @@ import Carbon.HIToolbox
 
 @MainActor
 package final class CaptureView: NSView {
-    private let image: CGImage
+    private let shot: Shot
+    private var image: CGImage { shot.image }
     private let geometry: CaptureGeometry
     private var selection: Selection
-    private var onAction: ((CaptureAction, CGRect?) -> Void)?
+    private var onAction: ((CaptureAction, ImageEdits?) -> Void)?
     private let shades = (0..<4).map { _ in CALayer() }
     private let border = CALayer()
     private let dots = Selection.Handle.allCases.map { _ in CALayer() }
     private let badge = Badge()
-    private lazy var toolbar = CaptureToolbar { [weak self] in self?.finish($0) }
+    private var editor: EditorCanvas?
+    private var tool: EditTool?
+    private var controlsHidden = false
+    private var controlsAttached = false
+    private lazy var toolbar = CaptureToolbar(maxWidth: bounds.width - 16) { [weak self] in self?.perform($0) }
+    private lazy var palette = CaptureToolbar(maxWidth: bounds.width - 16, palette: true) { [weak self] in self?.perform($0) }
 
     package override var isFlipped: Bool { true }
     package override var acceptsFirstResponder: Bool { true }
@@ -19,9 +25,9 @@ package final class CaptureView: NSView {
     package override var wantsUpdateLayer: Bool { true }
     package override func updateLayer() { layer?.contents = image }
 
-    init(shot: Shot, screenFrame: CGRect, onAction: @escaping (CaptureAction, CGRect?) -> Void) {
-        image = shot.image
-        geometry = CaptureGeometry(screen: screenFrame, pixels: CGSize(width: image.width, height: image.height))
+    init(shot: Shot, screenFrame: CGRect, onAction: @escaping (CaptureAction, ImageEdits?) -> Void) {
+        self.shot = shot
+        geometry = CaptureGeometry(screen: screenFrame, pixels: CGSize(width: shot.image.width, height: shot.image.height))
         selection = Selection(size: screenFrame.size)
         self.onAction = onAction
         super.init(frame: CGRect(origin: .zero, size: screenFrame.size))
@@ -43,18 +49,63 @@ package final class CaptureView: NSView {
             dot.borderWidth = 1.5
             layer?.addSublayer(dot)
         }
-        addSubview(toolbar)
         addSubview(badge)
         refresh()
     }
 
     required init?(coder: NSCoder) { nil }
 
+    private func perform(_ command: CaptureControl) {
+        guard let rect = selection.rect, !selection.isDragging, onAction != nil else { return }
+        if case .finish(let action) = command { finish(action); return }
+        editor?.finishText()
+        window?.makeFirstResponder(self)
+        switch command {
+        case .move: tool = nil
+        case .tool(let value):
+            if editor == nil {
+                let canvas = EditorCanvas(shot, selection: rect)
+                canvas.onChange = { [weak self] in
+                    guard let self, let area = self.editor?.edits.visible else { return }
+                    self.selection.replace(area)
+                    self.refresh()
+                }
+                editor = canvas
+                addSubview(canvas, positioned: .below, relativeTo: toolbar)
+            }
+            tool = value
+            editor?.select(value)
+        case .ink(let ink): editor?.color = ink
+        case .width(let width): editor?.thickness = width
+        case .undo, .redo: editor?.step(redo: command == .redo)
+        case .finish: break
+        }
+        refresh()
+    }
+
+    func escape() {
+        if editor?.cancelCurrentInput() == true { return }
+        finish(.cancel)
+    }
+
     func finish(_ action: CaptureAction) {
-        guard action == .cancel || (selection.rect != nil && !selection.isDragging) else { return }
-        let callback = onAction
+        guard let callback = onAction else { return }
+        guard action == .cancel || (selection.rect != nil && !selection.isDragging && editor?.isDrawing != true)
+        else { return }
         onAction = nil
-        callback?(action, action == .cancel ? nil : selection.rect)
+        editor?.finishText(discard: action == .cancel)
+        guard action != .cancel, let rect = selection.rect else { callback(.cancel, nil); return }
+        callback(action, editor?.edits ?? ImageEdits(shot, selection: rect))
+    }
+
+    private func commitSelection() {
+        if let rect = selection.rect, let area = geometry.aligned(rect) {
+            selection.replace(area)
+            editor?.reframe(area)
+        } else if let previous = editor?.edits.visible {
+            selection.replace(previous)
+        }
+        refresh()
     }
 
     private func refresh() {
@@ -71,7 +122,7 @@ package final class CaptureView: NSView {
         let completed = !selection.isDragging && !rect.isEmpty
         border.isHidden = rect.isEmpty
         border.frame = rect.insetBy(dx: -1.5, dy: -1.5)
-        let handles = completed && rect.width >= 16 && rect.height >= 16
+        let handles = completed && !controlsHidden && rect.width >= 16 && rect.height >= 16
         for (dot, handle) in zip(dots, Selection.Handle.allCases) {
             dot.isHidden = !handles
             if handles {
@@ -87,9 +138,23 @@ package final class CaptureView: NSView {
             badge.set("拖动框选   ·   Esc 取消", symbol: "viewfinder")
             positionBadge(x: bounds.midX - badge.frame.width / 2, y: 52)
         }
-        if completed { positionToolbar(below: rect) }
-        let hideToolbar = !completed
-        if toolbar.isHidden != hideToolbar { toolbar.isHidden = hideToolbar }
+        let show = completed && !controlsHidden
+        if show && !controlsAttached {
+            addSubview(toolbar)
+            addSubview(palette)
+            controlsAttached = true
+        }
+        if controlsAttached {
+            toolbar.isHidden = !show
+            palette.isHidden = !show || tool?.usesInk != true
+        }
+        if let editor, editor.isHidden != selection.isDragging { editor.isHidden = selection.isDragging }
+        badge.isHidden = controlsHidden || (show && tool != nil && badge.frame.intersects(rect))
+        if show {
+            toolbar.update(tool: tool, editor: editor)
+            if !palette.isHidden { palette.update(tool: tool, editor: editor) }
+            positionToolbar(below: rect)
+        }
         if !selection.isDragging { window?.invalidateCursorRects(for: self) }
     }
 
@@ -101,36 +166,53 @@ package final class CaptureView: NSView {
 
     private func positionToolbar(below rect: CGRect) {
         let size = toolbar.frame.size
-        var y = rect.maxY + 12
-        if y + size.height + 8 > bounds.maxY {
-            y = rect.minY - size.height - 12
-            if y < 8 { y = rect.maxY - size.height - 14 }
-        }
+        let safe = bounds.insetBy(dx: 8, dy: 8)
+        // Leave room for the palette before it opens so switching tools doesn't move the bar.
+        let height = size.height + 6 + palette.frame.height
+        let below = safe.maxY - rect.maxY - 12
+        let above = rect.minY - safe.minY - 12
+        let down = below >= height || (above < height && below >= size.height)
+        let y = down ? rect.maxY + 12 : above >= size.height ? rect.minY - size.height - 12 : rect.maxY - size.height - 14
         let position = CGPoint(x: (rect.maxX - size.width).rounded(), y: y.rounded())
-        toolbar.frame = CGRect(origin: position, size: size).contained(in: bounds.insetBy(dx: 8, dy: 8))
-        if toolbar.frame.insetBy(dx: -6, dy: -6).intersects(badge.frame) {
-            let newY = toolbar.frame.minY >= 46 ? toolbar.frame.minY - 38 : rect.minY + 10
-            positionBadge(x: rect.minX, y: newY)
+        toolbar.frame = CGRect(origin: position, size: size).contained(in: safe)
+        if !palette.isHidden {
+            let under = toolbar.frame.maxY + 6
+            let over = toolbar.frame.minY - palette.frame.height - 6
+            let paletteY = (down && under + palette.frame.height <= safe.maxY) || over < safe.minY ? under : over
+            palette.frame = CGRect(origin: CGPoint(x: toolbar.frame.minX, y: paletteY), size: palette.frame.size)
+                .contained(in: safe)
+        }
+        if toolbar.frame.insetBy(dx: -5, dy: -5).intersects(badge.frame) ||
+            (!palette.isHidden && palette.frame.insetBy(dx: -5, dy: -5).intersects(badge.frame)) {
+            let top = palette.isHidden ? toolbar.frame.minY : min(toolbar.frame.minY, palette.frame.minY)
+            if top >= 46 { positionBadge(x: rect.minX, y: top - 38) }
+            else { badge.isHidden = true }
         }
     }
 
     package override func resetCursorRects() {
         addCursorRect(bounds, cursor: .crosshair)
         if let rect = selection.rect {
-            addCursorRect(rect, cursor: .openHand)
-            for handle in Selection.Handle.allCases {
+            addCursorRect(rect, cursor: tool == nil ? .openHand : tool == .text ? .iBeam : .crosshair)
+            for handle in Selection.Handle.allCases where !controlsHidden {
                 let p = handle.point(in: rect)
                 let hit = CGRect(x: p.x - 6, y: p.y - 6, width: 12, height: 12)
                 addCursorRect(hit, cursor: handle.axes.x == 0 ? .resizeUpDown :
                               handle.axes.y == 0 ? .resizeLeftRight : .crosshair)
             }
         }
-        if !toolbar.isHidden { addCursorRect(toolbar.frame, cursor: .arrow) }
+        if controlsAttached, !toolbar.isHidden { addCursorRect(toolbar.frame, cursor: .arrow) }
+        if controlsAttached, !palette.isHidden { addCursorRect(palette.frame, cursor: .arrow) }
     }
 
     package override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        if event.clickCount == 2, selection.rect?.contains(point) == true {
+        editor?.finishText()
+        if tool != nil, let editor, controlsHidden || selection.handle(at: point) == nil {
+            if selection.rect?.contains(point) == true { editor.mouseDown(with: event) }
+            return
+        }
+        if event.clickCount == 2, tool == nil, selection.rect?.contains(point) == true {
             finish(.copy)
             return
         }
@@ -139,14 +221,18 @@ package final class CaptureView: NSView {
     }
 
     package override func mouseDragged(with event: NSEvent) {
+        if editor?.isDrawing == true { editor?.mouseDragged(with: event); return }
+        guard selection.isDragging else { return }
         let previous = selection.rect
         selection.update(convert(event.locationInWindow, from: nil))
         if previous != selection.rect { refresh() }
     }
 
     package override func mouseUp(with event: NSEvent) {
+        if editor?.isDrawing == true { editor?.mouseUp(with: event); return }
+        guard selection.isDragging else { return }
         selection.end(convert(event.locationInWindow, from: nil))
-        refresh()
+        commitSelection()
     }
 
     package override func rightMouseDown(with event: NSEvent) { finish(.cancel) }
@@ -158,17 +244,31 @@ package final class CaptureView: NSView {
     func handle(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let code = Int(event.keyCode)
+        if editor?.isTyping == true, !flags.contains(.command) { return false }
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if flags == .command || flags == [.shift, .command], key == "z" {
+            perform(flags.contains(.shift) ? .redo : .undo)
+            return true
+        }
+        if flags.isEmpty, selection.rect != nil, !selection.isDragging, editor?.isDrawing != true {
+            if key == "v" { perform(.move); return true }
+            if let value = EditTool.matching(key) {
+                perform(.tool(value))
+                return true
+            }
+            if code == kVK_Tab { controlsHidden.toggle(); refresh(); return true }
+        }
         switch code {
-        case kVK_Escape: finish(.cancel)
+        case kVK_Escape: escape()
         case kVK_Return, kVK_ANSI_KeypadEnter: finish(.copy)
         case kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow:
-            guard flags.isEmpty || flags == .shift else { return false }
+            guard !selection.isDragging, editor?.isDrawing != true, flags.isEmpty || flags == .shift else { return false }
             let step: CGFloat = flags == .shift ? 10 : 1
             let dx: CGFloat = code == kVK_LeftArrow ? -step : code == kVK_RightArrow ? step : 0
             let dy: CGFloat = code == kVK_UpArrow ? -step : code == kVK_DownArrow ? step : 0
             selection.nudge(dx: dx * bounds.width / CGFloat(image.width),
                             dy: dy * bounds.height / CGFloat(image.height))
-            refresh()
+            commitSelection()
         default:
             guard flags == .command else { return false }
             switch event.charactersIgnoringModifiers?.lowercased() {

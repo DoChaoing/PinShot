@@ -5,6 +5,15 @@ import Foundation
 package enum EditTool: String, CaseIterable, Sendable {
     case pen = "画笔", arrow = "箭头", rectangle = "矩形", text = "文字", mosaic = "马赛克", cover = "遮挡", crop = "裁剪"
 
+    var usesInk: Bool { self == .pen || self == .arrow || self == .rectangle || self == .text }
+
+    var shortcut: String { "\(Self.allCases.firstIndex(of: self)! + 1)" }
+
+    static func matching(_ key: String?) -> EditTool? {
+        guard let key, let digit = Int(key), (1...allCases.count).contains(digit) else { return nil }
+        return allCases[digit - 1]
+    }
+
     var icon: String {
         switch self {
         case .pen: "pencil.tip"
@@ -41,6 +50,7 @@ package struct ImageEdits: Sendable {
         let color: InkColor
         let width: CGFloat
         let text: String
+        var mosaic: CGImage?
 
         var rect: CGRect {
             let first = points[0], last = points.last!
@@ -77,18 +87,30 @@ package struct ImageEdits: Sendable {
     package let source: Shot
     private var marks: [Mark] = []
     private var future: [Mark] = []
-    private var mosaic: CGImage?
+    private let initialArea: CGRect
     package var canUndo: Bool { !marks.isEmpty }
     package var canRedo: Bool { !future.isEmpty }
     package var visible: CGRect {
-        marks.last(where: { $0.tool == .crop })?.rect ?? CGRect(origin: .zero, size: source.size)
+        marks.last(where: { $0.tool == .crop })?.rect ?? initialArea
     }
     var pixelSize: CGSize {
         CGSize(width: (visible.width * CGFloat(source.image.width) / source.size.width).rounded(),
                height: (visible.height * CGFloat(source.image.height) / source.size.height).rounded())
     }
 
-    package init(_ source: Shot) { self.source = source }
+    package init(_ source: Shot, selection: CGRect? = nil) {
+        self.source = source
+        initialArea = selection ?? CGRect(origin: .zero, size: source.size)
+    }
+
+    // The capture overlay can expand the frame again. Keep marks attached to
+    // their original screen pixels, including opaque privacy covers.
+    mutating func reframe(_ area: CGRect) {
+        guard !area.isEmpty, area != visible else { return }
+        marks.append(Mark(tool: .crop, points: [area.origin, CGPoint(x: area.maxX, y: area.maxY)],
+                          color: .black, width: 1, text: ""))
+        future.removeAll()
+    }
 
     package mutating func add(_ tool: EditTool, _ input: [CGPoint], color: InkColor = .red,
                               width: CGFloat = 3, text: String = "") {
@@ -104,17 +126,18 @@ package struct ImageEdits: Sendable {
         case .pen: break
         case .rectangle, .mosaic, .cover, .crop:
             guard !mark.rect.isEmpty else { return }
-            if tool == .crop {
+            if tool == .crop || tool == .mosaic {
                 let pixels = CGSize(width: source.image.width, height: source.image.height)
                 let geometry = CaptureGeometry(screen: CGRect(origin: .zero, size: source.size), pixels: pixels)
-                guard let box = geometry.pixelRect(mark.rect), box.width >= 2, box.height >= 2 else { return }
-                let aligned = box.applying(CGAffineTransform(scaleX: source.size.width / pixels.width,
-                                                           y: source.size.height / pixels.height))
-                guard aligned != area else { return }
-                mark = Mark(tool: tool, points: [aligned.origin, CGPoint(x: aligned.maxX, y: aligned.maxY)],
-                            color: color, width: width, text: "")
+                guard let box = geometry.pixelRect(mark.rect), let aligned = geometry.aligned(mark.rect) else { return }
+                if tool == .crop {
+                    guard box.width >= 2, box.height >= 2 else { return }
+                    reframe(aligned)
+                    return
+                }
+                // Sample only the marked pixels, never neighboring content outside a screenshot.
+                mark.mosaic = makeMosaic(pixels: box, size: aligned.size)
             }
-            if tool == .mosaic, mosaic == nil { mosaic = makeMosaic() }
         }
         marks.append(mark)
         future.removeAll()
@@ -135,19 +158,19 @@ package struct ImageEdits: Sendable {
                          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
     }
 
-    private func makeMosaic() -> CGImage? {
-        let w = max(1, Int(source.size.width / 14)), h = max(1, Int(source.size.height / 14))
-        guard let ctx = bitmap(width: w, height: h) else { return nil }
+    private func makeMosaic(pixels: CGRect, size: CGSize) -> CGImage? {
+        let w = max(1, Int(size.width / 14)), h = max(1, Int(size.height / 14))
+        guard let ctx = bitmap(width: w, height: h), let region = source.image.cropping(to: pixels) else { return nil }
         ctx.interpolationQuality = .high
-        ctx.draw(source.image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.draw(region, in: CGRect(x: 0, y: 0, width: w, height: h))
         return ctx.makeImage()
     }
 
-    private func drawImage(_ image: CGImage, in ctx: CGContext) {
+    private func drawImage(_ image: CGImage, in ctx: CGContext, rect: CGRect) {
         ctx.saveGState()
-        ctx.translateBy(x: 0, y: source.size.height)
+        ctx.translateBy(x: rect.minX, y: rect.maxY)
         ctx.scaleBy(x: 1, y: -1)
-        ctx.draw(image, in: CGRect(origin: .zero, size: source.size))
+        ctx.draw(image, in: CGRect(origin: .zero, size: rect.size))
         ctx.restoreGState()
     }
 
@@ -168,7 +191,7 @@ package struct ImageEdits: Sendable {
     }
 
     // Both the AppKit preview and the full-resolution export call this renderer.
-    func draw(in ctx: CGContext, target: CGRect) {
+    func draw(in ctx: CGContext, target: CGRect, includeSource: Bool = true) {
         let area = visible
         ctx.saveGState()
         defer { ctx.restoreGState() }
@@ -176,7 +199,7 @@ package struct ImageEdits: Sendable {
         ctx.translateBy(x: target.minX, y: target.minY)
         ctx.scaleBy(x: target.width / area.width, y: target.height / area.height)
         ctx.translateBy(x: -area.minX, y: -area.minY)
-        drawImage(source.image, in: ctx)
+        if includeSource { drawImage(source.image, in: ctx, rect: CGRect(origin: .zero, size: source.size)) }
         for mark in marks {
             ctx.saveGState()
             switch mark.tool {
@@ -187,7 +210,7 @@ package struct ImageEdits: Sendable {
                 ctx.setFillColor(gray: 0.17, alpha: 1)
                 ctx.fill(mark.rect)
                 ctx.interpolationQuality = .none
-                if let mosaic { drawImage(mosaic, in: ctx) }
+                if let mosaic = mark.mosaic { drawImage(mosaic, in: ctx, rect: mark.rect) }
             case .arrow, .rectangle, .pen:
                 ctx.setLineCap(.round)
                 ctx.setLineJoin(.round)
@@ -208,7 +231,6 @@ package struct ImageEdits: Sendable {
     }
 
     package func render() throws -> Shot {
-        guard !marks.isEmpty else { return source }
         if marks.allSatisfy({ $0.tool == .crop }) { return try source.cropped(to: visible) }
         let size = pixelSize
         guard let ctx = bitmap(width: Int(size.width), height: Int(size.height)) else { throw ShotError.invalidImage }

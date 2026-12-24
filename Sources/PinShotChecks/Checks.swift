@@ -26,6 +26,8 @@ struct Checks {
             try geometry()
             try await images()
             try overlay()
+            try inlineEditing()
+            try menuGlyph()
             try pins()
             try loginItems()
             try editRendering()

@@ -57,7 +57,7 @@ package final class CapturePanel: NSPanel {
     package override var canBecomeKey: Bool { true }
     package let canvas: CaptureView
 
-    package init(shot: Shot, frame: CGRect, onAction: @escaping (CaptureAction, CGRect?) -> Void) {
+    package init(shot: Shot, frame: CGRect, onAction: @escaping (CaptureAction, ImageEdits?) -> Void) {
         canvas = CaptureView(shot: shot, screenFrame: frame, onAction: onAction)
         super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: false)
@@ -78,10 +78,14 @@ package final class CapturePanel: NSPanel {
     }
 
     package override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        canvas.handle(event) || super.performKeyEquivalent(with: event)
+        if let text = firstResponder as? NSTextView {
+            if text.handleEditingShortcut(event) { return true }
+            if !event.modifierFlags.contains(.command) { return super.performKeyEquivalent(with: event) }
+        }
+        return canvas.handle(event) || super.performKeyEquivalent(with: event)
     }
 
-    package override func cancelOperation(_ sender: Any?) { canvas.finish(.cancel) }
+    package override func cancelOperation(_ sender: Any?) { canvas.escape() }
 
     package override func resignKey() {
         super.resignKey()

@@ -15,13 +15,7 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
 
     package func applicationDidFinishLaunching(_ notification: Notification) {
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        let symbol = NSImage(systemSymbolName: "pin.square", accessibilityDescription: "PinShot")
-        if let symbol {
-            symbol.isTemplate = true
-            status.button?.image = symbol.withSymbolConfiguration(.init(pointSize: 16, weight: .medium)) ?? symbol
-        } else {
-            status.button?.title = "P"
-        }
+        status.button?.image = StatusGlyph.make()
         status.button?.toolTip = "PinShot · 截图与贴图"
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -165,8 +159,8 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
                 do {
                     let shot = try await ScreenSource.snapshot(of: screen)
                     let frame = screen.frame
-                    let panel = CapturePanel(shot: shot, frame: frame) { [weak self] action, rect in
-                        self?.finish(action, rect: rect, shot: shot, frame: frame)
+                    let panel = CapturePanel(shot: shot, frame: frame) { [weak self] action, edits in
+                        self?.finish(action, edits: edits, frame: frame)
                     }
                     overlay = panel
                     panel.makeKeyAndOrderFront(nil)
@@ -191,22 +185,23 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
         }
     }
 
-    private func finish(_ action: CaptureAction, rect: CGRect?, shot: Shot, frame: CGRect) {
+    private func finish(_ action: CaptureAction, edits: ImageEdits?, frame: CGRect) {
         overlay?.close()
         overlay = nil
         Feedback.capturing = false
-        guard let rect, action != .cancel else { return }
+        guard let edits, action != .cancel else { return }
         capturing = true
         Task {
             defer { capturing = false }
             do {
-                let result = try await Task.detached(priority: .userInitiated) { try shot.cropped(to: rect) }.value
+                let result = try await Task.detached(priority: .userInitiated) { try edits.render() }.value
                 switch action {
                 case .copy: ImageActions.copy(result)
                 case .save: Task { ImageActions.save(result) }
                 case .pin, .edit:
-                    let geometry = CaptureGeometry(screen: frame, pixels: CGSize(width: shot.image.width, height: shot.image.height))
-                    let position = geometry.pinFrame(rect)
+                    let source = edits.source.image
+                    let geometry = CaptureGeometry(screen: frame, pixels: CGSize(width: source.width, height: source.height))
+                    let position = geometry.pinFrame(edits.visible)
                     if action == .edit { edit(result, sourceFrame: position) }
                     else { pins.add(result, frame: position) }
                 case .cancel: break

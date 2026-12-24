@@ -27,9 +27,9 @@ extension Checks {
         for (index, pair) in commands.enumerated() {
             var events: [CaptureAction] = []
             var selected: CGRect?
-            let panel = CapturePanel(shot: shot, frame: frame) { action, rect in
+            let panel = CapturePanel(shot: shot, frame: frame) { action, edits in
                 events.append(action)
-                selected = rect
+                selected = edits?.visible
             }
             defer { panel.close() }
             let view = panel.canvas
@@ -38,7 +38,7 @@ extension Checks {
             view.mouseDown(with: mouse(.leftMouseDown, CGPoint(x: 40, y: 340)))
             view.mouseDragged(with: mouse(.leftMouseDragged, CGPoint(x: 400, y: 100)))
             view.mouseUp(with: mouse(.leftMouseUp, CGPoint(x: 450, y: 100)))
-            guard let toolbar = view.subviews.first else { throw CheckFailure("创建工具栏") }
+            guard let toolbar = try captureButton(in: view, named: "复制").superview else { throw CheckFailure("创建工具栏") }
             try check(!toolbar.isHidden && toolbar.frame.width > 180 && view.bounds.contains(toolbar.frame),
                       "工具栏可见并位于屏内")
             if index == 0 {
@@ -52,19 +52,19 @@ extension Checks {
             let expected = CGRect(x: index == 0 ? 40.5 : 40, y: index == 0 ? 55 : 60, width: 410, height: 240)
             try check(selected == (pair.1 == .cancel ? nil : expected), "应用窗口至裁剪坐标")
         }
-        for action in [CaptureAction.cancel, .edit, .save, .pin, .copy].enumerated() {
+        for (action, name) in [(CaptureAction.cancel, "取消"), (.edit, "独立编辑窗口"), (.save, "保存"),
+                               (.pin, "贴图"), (.copy, "复制")] {
             var result: CaptureAction?
             let panel = CapturePanel(shot: shot, frame: frame) { command, _ in result = command }
             defer { panel.close() }
             let view = panel.canvas
             view.mouseDown(with: mouse(.leftMouseDown, CGPoint(x: 25, y: 300)))
             view.mouseUp(with: mouse(.leftMouseUp, CGPoint(x: 565, y: 6)))
-            guard let bar = view.subviews.first,
-                  let button = bar.subviews[action.offset] as? NSButton
-            else { throw CheckFailure("工具栏操作按钮") }
+            let button = try captureButton(in: view, named: name)
+            guard let bar = button.superview else { throw CheckFailure("工具栏操作按钮") }
             try check(view.bounds.contains(bar.frame) && bar.frame.maxY <= 100, "靠近下边缘时上移工具栏")
             _ = button.sendAction(button.action, to: button.target)
-            try check(result == action.element, "点击工具栏 \(action.element)")
+            try check(result == action, "点击工具栏 \(action)")
         }
     }
 
@@ -145,7 +145,8 @@ extension Checks {
         try check(migrated[.paste] == custom && migrated[.toggle] == nil, "保留自定义及用户清除的快捷键")
         let reserved = Shortcut.systemBindings()
         print("默认组合与已启用的系统快捷键重叠：\(reserved.intersection(Shortcut.defaults.values).count)")
-        if let icon = NSImage(contentsOfFile: "dist/PinShot.app/Contents/Resources/PinShot.icns") {
+        if let icon = NSImage(contentsOfFile: "dist/0.4.0/PinShot.app/Contents/Resources/PinShot.icns")
+            ?? NSImage(contentsOfFile: "/Applications/PinShot.app/Contents/Resources/PinShot.icns") {
             NSApp.applicationIconImage = icon
         }
         let settings = SettingsWindow(login: LoginItem(read: { .notRegistered }, change: { _ in }))

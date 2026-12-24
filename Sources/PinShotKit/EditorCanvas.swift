@@ -8,6 +8,10 @@ package final class EditorCanvas: NSView, ObservableObject, NSTextFieldDelegate 
     @Published var color: InkColor = .red
     @Published var thickness: CGFloat = 4
     @Published var exporting = false
+    private let inline: Bool
+    var onChange: (() -> Void)?
+    var isDrawing: Bool { !points.isEmpty }
+    var isTyping: Bool { input != nil }
     private let preview = CAShapeLayer()
     private var points: [CGPoint] = []
     private var input: NSTextField?
@@ -15,9 +19,10 @@ package final class EditorCanvas: NSView, ObservableObject, NSTextFieldDelegate 
     package override var isFlipped: Bool { true }
     package override var acceptsFirstResponder: Bool { true }
 
-    package init(_ shot: Shot) {
-        edits = ImageEdits(shot)
-        super.init(frame: CGRect(x: 0, y: 0, width: 720, height: 400))
+    package init(_ shot: Shot, selection: CGRect? = nil) {
+        inline = selection != nil
+        edits = ImageEdits(shot, selection: selection)
+        super.init(frame: selection ?? CGRect(x: 0, y: 0, width: 720, height: 400))
         wantsLayer = true
         preview.lineCap = .round
         preview.lineJoin = .round
@@ -27,7 +32,11 @@ package final class EditorCanvas: NSView, ObservableObject, NSTextFieldDelegate 
 
     required init?(coder: NSCoder) { nil }
 
+    // The capture view arbitrates between handles, moving and drawing.
+    package override func hitTest(_ point: NSPoint) -> NSView? { inline ? nil : super.hitTest(point) }
+
     package var imageFrame: CGRect {
+        if inline { return bounds }
         let rect = edits.visible
         let zoom = min(3, max(1, bounds.width - 48) / rect.width, max(1, bounds.height - 48) / rect.height)
         let w = rect.width * zoom, h = rect.height * zoom
@@ -37,17 +46,24 @@ package final class EditorCanvas: NSView, ObservableObject, NSTextFieldDelegate 
     package override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let frame = imageFrame
-        NSColor(srgbRed: 0.11, green: 0.13, blue: 0.17, alpha: 1).setFill()
-        bounds.fill()
+        if inline {
+            edits.draw(in: ctx, target: frame, includeSource: false)
+            return
+        }
+        NSGradient(starting: NSColor(srgbRed: 0.15, green: 0.18, blue: 0.24, alpha: 1),
+                   ending: NSColor(srgbRed: 0.065, green: 0.085, blue: 0.135, alpha: 1))?.draw(in: bounds, angle: 90)
         ctx.saveGState()
-        ctx.setShadow(offset: CGSize(width: 0, height: 4), blur: 14, color: CGColor(gray: 0, alpha: 0.3))
+        ctx.setShadow(offset: CGSize(width: 0, height: 5), blur: 18, color: CGColor(gray: 0, alpha: 0.45))
         ctx.setFillColor(gray: 0.94, alpha: 1)
         ctx.fill(frame)
         ctx.restoreGState()
         edits.draw(in: ctx, target: frame)
+        ctx.setStrokeColor(gray: 1, alpha: 0.2)
+        ctx.stroke(frame.insetBy(dx: -0.5, dy: -0.5), width: 1)
     }
 
     package override func resetCursorRects() {
+        guard !inline else { return }
         addCursorRect(imageFrame, cursor: tool == .text ? .iBeam : .crosshair)
     }
 
@@ -59,8 +75,16 @@ package final class EditorCanvas: NSView, ObservableObject, NSTextFieldDelegate 
     }
 
     private func refresh() {
+        if inline, frame != edits.visible { frame = edits.visible }
         needsDisplay = true
         window?.invalidateCursorRects(for: self)
+        onChange?()
+    }
+
+    func reframe(_ rect: CGRect) {
+        guard inline, rect != edits.visible else { return }
+        edits.reframe(rect)
+        refresh()
     }
 
     package func step(redo: Bool = false) {
@@ -83,7 +107,7 @@ package final class EditorCanvas: NSView, ObservableObject, NSTextFieldDelegate 
     package override func mouseDown(with event: NSEvent) {
         guard !exporting else { return }
         finishText()
-        window?.makeFirstResponder(self)
+        window?.makeFirstResponder(inline ? superview : self)
         let local = convert(event.locationInWindow, from: nil)
         guard imageFrame.contains(local) else { return }
         if tool == .text {
@@ -143,12 +167,13 @@ package final class EditorCanvas: NSView, ObservableObject, NSTextFieldDelegate 
         field.lineBreakMode = .byClipping
         field.usesSingleLineMode = true
         field.delegate = self
+        let host = inline ? (superview ?? self) : self
         let width = min(340, max(180, imageFrame.maxX - position.x))
-        field.frame = CGRect(x: position.x, y: position.y, width: width, height: 28)
-            .contained(in: bounds.insetBy(dx: 8, dy: 8))
+        field.frame = CGRect(origin: convert(position, to: host), size: CGSize(width: width, height: 28))
+            .contained(in: host.bounds.insetBy(dx: 8, dy: 8))
         textOrigin = imagePoint(position)
         input = field
-        addSubview(field)
+        host.addSubview(field)
         window?.makeFirstResponder(field)
     }
 
@@ -178,7 +203,7 @@ package final class EditorCanvas: NSView, ObservableObject, NSTextFieldDelegate 
         } else {
             return false
         }
-        window?.makeFirstResponder(self)
+        window?.makeFirstResponder(inline ? superview : self)
         return true
     }
 
@@ -186,6 +211,25 @@ package final class EditorCanvas: NSView, ObservableObject, NSTextFieldDelegate 
         guard input != nil || !points.isEmpty else { return false }
         finishText(discard: true)
         cancelDrag()
+        return true
+    }
+}
+
+// Menu-bar applications have no Edit menu to dispatch field-editor shortcuts.
+extension NSTextView {
+    func handleEditingShortcut(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if flags == [.command, .shift], key == "z" { undoManager?.redo(); return true }
+        guard flags == .command else { return false }
+        switch key {
+        case "a": selectAll(nil)
+        case "c": copy(nil)
+        case "x": cut(nil)
+        case "v": pasteAsPlainText(nil)
+        case "z": undoManager?.undo()
+        default: return false
+        }
         return true
     }
 }
