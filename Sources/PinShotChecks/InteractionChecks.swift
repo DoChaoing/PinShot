@@ -1,0 +1,230 @@
+import AppKit
+import Carbon.HIToolbox
+import PinShotKit
+
+extension Checks {
+    // Events go directly to our own offscreen views. Never post a system event.
+    static func mouse(_ type: NSEvent.EventType, _ point: CGPoint, clicks: Int = 1) -> NSEvent {
+        NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                           windowNumber: 0, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
+    }
+
+    static func key(_ code: Int, _ text: String, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                         windowNumber: 0, context: nil, characters: text, charactersIgnoringModifiers: text,
+                         isARepeat: false, keyCode: UInt16(code))!
+    }
+
+    static func overlay() throws {
+        let shot = try gradient(size: CGSize(width: 600, height: 400))
+        let frame = CGRect(origin: CGPoint(x: -90000, y: -90000), size: shot.size)
+        let commands: [(NSEvent, CaptureAction)] = [
+            (key(kVK_Return, "\r"), .copy), (key(kVK_ANSI_C, "c", .command), .copy),
+            (key(kVK_ANSI_T, "t", .command), .pin), (key(kVK_ANSI_S, "s", .command), .save),
+            (key(kVK_ANSI_E, "e", .command), .edit),
+            (key(kVK_Escape, "\u{1b}"), .cancel),
+        ]
+        for (index, pair) in commands.enumerated() {
+            var events: [CaptureAction] = []
+            var selected: CGRect?
+            let panel = CapturePanel(shot: shot, frame: frame) { action, rect in
+                events.append(action)
+                selected = rect
+            }
+            defer { panel.close() }
+            let view = panel.canvas
+            view.keyDown(with: key(kVK_Return, "\r"))
+            try check(events.isEmpty, "无选区时忽略复制")
+            view.mouseDown(with: mouse(.leftMouseDown, CGPoint(x: 40, y: 340)))
+            view.mouseDragged(with: mouse(.leftMouseDragged, CGPoint(x: 400, y: 100)))
+            view.mouseUp(with: mouse(.leftMouseUp, CGPoint(x: 450, y: 100)))
+            guard let toolbar = view.subviews.first else { throw CheckFailure("创建工具栏") }
+            try check(!toolbar.isHidden && toolbar.frame.width > 180 && view.bounds.contains(toolbar.frame),
+                      "工具栏可见并位于屏内")
+            if index == 0 {
+                try renderIfRequested(view, name: "selection")
+                _ = panel.performKeyEquivalent(with: key(kVK_RightArrow, "\u{f703}"))
+                _ = panel.performKeyEquivalent(with: key(kVK_UpArrow, "\u{f700}", .shift))
+            }
+            _ = panel.performKeyEquivalent(with: pair.0)
+            panel.cancelOperation(nil)
+            try check(events == [pair.1], "选区键盘命令只执行一次：\(pair.1)")
+            let expected = CGRect(x: index == 0 ? 40.5 : 40, y: index == 0 ? 55 : 60, width: 410, height: 240)
+            try check(selected == (pair.1 == .cancel ? nil : expected), "应用窗口至裁剪坐标")
+        }
+        for action in [CaptureAction.cancel, .edit, .save, .pin, .copy].enumerated() {
+            var result: CaptureAction?
+            let panel = CapturePanel(shot: shot, frame: frame) { command, _ in result = command }
+            defer { panel.close() }
+            let view = panel.canvas
+            view.mouseDown(with: mouse(.leftMouseDown, CGPoint(x: 25, y: 300)))
+            view.mouseUp(with: mouse(.leftMouseUp, CGPoint(x: 565, y: 6)))
+            guard let bar = view.subviews.first,
+                  let button = bar.subviews[action.offset] as? NSButton
+            else { throw CheckFailure("工具栏操作按钮") }
+            try check(view.bounds.contains(bar.frame) && bar.frame.maxY <= 100, "靠近下边缘时上移工具栏")
+            _ = button.sendAction(button.action, to: button.target)
+            try check(result == action.element, "点击工具栏 \(action.element)")
+        }
+    }
+
+    static func pins() throws {
+        let shot = try gradient(size: CGSize(width: 600, height: 400))
+        let frame = CGRect(x: -90000, y: -90000, width: 600, height: 400)
+        let pins = PinCollection()
+        defer { pins.closeAll() }
+        pins.add(shot, frame: frame)
+        pins.add(shot, frame: frame.offsetBy(dx: 100, dy: 100))
+        try check(pins.panels.count == 2 && pins.panels.allSatisfy { $0.isVisible && $0.level == .floating },
+                  "合成贴图窗口置顶")
+        let first = pins.panels[0]
+        first.zoom(to: 1.5)
+        try check(first.frame.width == 900 && first.frame.height == 600 && first.frame.midX == frame.midX, "等比缩放")
+        if let content = first.contentView {
+            try renderIfRequested(content, name: "pin")
+            try check(content.layer?.contents as AnyObject? === shot.image, "缩放复用原始图层内容")
+        }
+        _ = first.performKeyEquivalent(with: key(kVK_ANSI_0, "0", .command))
+        try check(first.frame == frame, "恢复原始尺寸")
+        let anchor = CGPoint(x: frame.midX, y: frame.midY)
+        first.queueZoom(by: 1.1, anchor: anchor)
+        let initial = first.scale
+        first.queueZoom(by: 1.2, anchor: anchor)
+        first.queueZoom(by: 1.05, anchor: anchor)
+        try check(abs(initial - 1.1) < 0.001 && first.scale == initial, "缩放立即响应并合并同帧输入")
+        first.flushZoom()
+        try check(abs(first.scale - 1.1 * 1.2 * 1.05) < 0.002, "同帧合并保留缩放增量")
+        first.flushZoom()
+        _ = first.performKeyEquivalent(with: key(kVK_ANSI_0, "0", .command))
+        try check(!first.performKeyEquivalent(with: key(kVK_ANSI_W, "w", [.command, .shift])),
+                  "不将 ⇧⌘W 当成关闭贴图")
+        first.setOpacity(0.05)
+        try check(abs(first.alphaValue - 0.2) < 0.001, "不透明度下限")
+        first.setOpacity(1.2)
+        try check(first.alphaValue == 1, "不透明度上限")
+        let menu = first.contentView?.menu(for: mouse(.rightMouseDown, .zero))
+        try check(menu?.item(withTitle: "编辑图片…")?.keyEquivalent == "e", "贴图右键编辑")
+        let cropped = CGRect(x: 40, y: 80, width: 210, height: 160)
+        first.setOpacity(0.6)
+        first.zoom(to: 1.5)
+        let original = first.frame
+        first.replace(with: try shot.cropped(to: cropped), visible: cropped)
+        try check(first.shot.image.width == 420 && first.scale == 1.5 && abs(first.alphaValue - 0.6) < 0.001,
+                  "更新贴图保留缩放和不透明度")
+        try check(first.frame.minX == original.minX + 60 && first.frame.maxY == original.maxY - 120,
+                  "更新贴图保留裁剪位置")
+        try check(menu?.items.contains(where: { $0.submenu?.items.count == 9 }) == true, "右键不透明度菜单")
+        pins.toggle()
+        try check(pins.hidden && pins.panels.allSatisfy { !$0.isVisible }, "批量隐藏")
+        pins.toggle()
+        try check(!pins.hidden && pins.panels.allSatisfy { $0.isVisible }, "批量恢复")
+        first.contentView?.mouseDown(with: mouse(.leftMouseDown, .zero, clicks: 2))
+        try check(pins.panels.count == 1 && !first.isVisible, "双击关闭一张")
+        pins.toggle()
+        pins.add(shot, frame: frame)
+        try check(!pins.panels[0].isVisible && pins.panels[1].isVisible, "新增贴图不会暴露隐藏的图片")
+        pins.toggle()
+        try check(pins.panels.allSatisfy { $0.isVisible }, "再次显式显示所有贴图")
+        pins.toggle()
+        pins.closeAll()
+        try check(pins.panels.isEmpty && !pins.hidden, "关闭已隐藏的全部贴图")
+    }
+
+    static func shortcuts() throws {
+        try check(Shortcut.defaults[.capture]?.label == "⌃⇧S", "默认截图键")
+        try check(Shortcut.defaults[.paste]?.label == "⌃⇧V", "默认贴图键")
+        try check(Shortcut.defaults[.toggle]?.label == "⌃⇧H", "默认显隐键")
+        try check(Shortcut.defaults.values.allSatisfy { !$0.reserved }, "默认键避开功能键和系统截屏")
+        try check(Shortcut(kVK_ANSI_X) == nil && Shortcut(kVK_ANSI_C, flags: .command) == nil,
+                  "不接受单字母和普通 ⌘ 字母键")
+        try check(Shortcut(kVK_F1, flags: .function)?.reserved == true, "保留亮度键")
+        let custom = Shortcut(kVK_ANSI_R, flags: [.control, .shift])!
+        let legacy: [Command: Shortcut] = [.capture: Shortcut(kVK_F1)!, .paste: custom]
+        let migrated = Shortcut.load(try JSONEncoder().encode(legacy))
+        try check(migrated[.capture] == Shortcut.defaults[.capture], "迁移旧默认键")
+        try check(migrated[.paste] == custom && migrated[.toggle] == nil, "保留自定义及用户清除的快捷键")
+        let reserved = Shortcut.systemBindings()
+        print("默认组合与已启用的系统快捷键重叠：\(reserved.intersection(Shortcut.defaults.values).count)")
+        if let icon = NSImage(contentsOfFile: "dist/PinShot.app/Contents/Resources/PinShot.icns") {
+            NSApp.applicationIconImage = icon
+        }
+        let settings = SettingsWindow(login: LoginItem(read: { .notRegistered }, change: { _ in }))
+        defer { settings.close() }
+        try check(settings.frame.width >= 490 && settings.frame.height > 400, "创建中文设置窗口")
+        if let view = settings.contentView {
+            settings.appearance = NSAppearance(named: .aqua)
+            try renderIfRequested(view, name: "settings")
+            settings.appearance = NSAppearance(named: .darkAqua)
+            try renderIfRequested(view, name: "settings-dark")
+        }
+
+        let keys = HotKeys.shared
+        var received: [Command] = []
+        keys.start { received.append($0) }
+        defer { keys.stop() }
+        print("本机快捷键注册：\(keys.shortcuts.count - keys.unavailable.count)/\(keys.shortcuts.count)")
+        for (command, binding) in keys.shortcuts where reserved.contains(binding) {
+            try check(keys.unavailable.contains(command), "不注册已启用的系统快捷键")
+        }
+        if let action = keys.shortcuts.keys.first(where: { !keys.unavailable.contains($0) }) {
+            // A private Carbon event targeting our test callback, never the PinShot app.
+            var event: EventRef?
+            let result = CreateEvent(nil, OSType(kEventClassKeyboard), UInt32(kEventHotKeyPressed),
+                                     0, 0, &event)
+            guard result == noErr, let event else { throw CheckFailure("创建测试快捷键事件") }
+            defer { ReleaseEvent(event) }
+            var id = EventHotKeyID(signature: 0x50534854, id: action.rawValue)
+            SetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                              MemoryLayout<EventHotKeyID>.size, &id)
+            SendEventToEventTarget(event, GetApplicationEventTarget())
+            try check(received == [action], "Carbon 事件分发到测试回调")
+        }
+        keys.beginRecording(.capture)
+        settings.sendEvent(key(kVK_ANSI_A, "a"))
+        try check(keys.recording == .capture && keys.warning != nil, "录制时拒绝无修饰键的字母")
+        settings.sendEvent(key(kVK_ANSI_4, "4", [.command, .shift]))
+        try check(keys.recording == .capture && keys.warning?.contains("macOS") == true, "不覆盖系统截图")
+        let old = keys.shortcuts[.capture]
+        var busy: EventHotKeyRef?
+        let blocked = RegisterEventHotKey(UInt32(kVK_ANSI_R), UInt32(controlKey | shiftKey),
+                                          EventHotKeyID(signature: 0x54455354, id: 42), GetApplicationEventTarget(),
+                                          UInt32(kEventHotKeyExclusive), &busy)
+        if blocked == noErr, let busy {
+            defer { UnregisterEventHotKey(busy) }
+            settings.sendEvent(key(kVK_ANSI_R, "r", [.control, .shift]))
+            try check(keys.recording == .capture && keys.warning != nil && keys.shortcuts[.capture] == old,
+                      "快捷键已占用时保留旧绑定")
+        }
+        settings.sendEvent(key(kVK_ANSI_V, "v", [.control, .shift]))
+        try check(keys.recording == .capture && keys.warning?.contains("剪贴板贴图") == true, "检测重复快捷键")
+        settings.sendEvent(key(kVK_Escape, "\u{1b}"))
+        try check(keys.recording == nil && keys.warning == nil, "Esc 取消快捷键录制")
+    }
+
+    static func menus() throws {
+        let controller = AppController()
+        let menu = NSMenu()
+        controller.menuNeedsUpdate(menu)
+        try check(menu.item(withTitle: "区域截图")?.isEnabled == true, "菜单栏有截图入口")
+        try check(menu.item(withTitle: "打开图片编辑…")?.isEnabled == true, "菜单栏有图片编辑入口")
+        let paste = menu.item(withTitle: "剪贴板贴图")
+        let unavailable = HotKeys.shared.unavailable.contains(.paste)
+        try check(paste?.keyEquivalent == (unavailable ? "" : "v"), "菜单栏仅展示可用快捷键")
+        if !unavailable {
+            try check(paste?.keyEquivalentModifierMask == [.control, .shift], "菜单显示 ⌃⇧ 修饰键")
+        }
+        try check(menu.item(withTitle: "隐藏全部贴图")?.isEnabled == false, "无贴图时停用显隐")
+    }
+
+    // Optional local previews rasterize only an app-owned view containing synthetic data.
+    static func renderIfRequested(_ view: NSView, name: String) throws {
+        guard CommandLine.arguments.contains("--render") else { return }
+        view.layoutSubtreeIfNeeded()
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            throw CheckFailure("无法渲染 \(name)")
+        }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else { throw CheckFailure("预览编码") }
+        try png.write(to: URL(fileURLWithPath: ".build/\(name).png"))
+    }
+}
