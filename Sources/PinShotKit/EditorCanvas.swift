@@ -9,9 +9,11 @@ package final class EditorCanvas: NSView, ObservableObject, NSTextFieldDelegate 
     @Published var thickness: CGFloat = 4
     @Published var exporting = false
     private let inline: Bool
+    private let pin: Bool
+    var movingPin = false
     var onChange: (() -> Void)?
     var isDrawing: Bool { !points.isEmpty }
-    var isTyping: Bool { input != nil }
+    package var isTyping: Bool { input != nil }
     private let preview = CAShapeLayer()
     private var points: [CGPoint] = []
     private var input: NSTextField?
@@ -19,8 +21,9 @@ package final class EditorCanvas: NSView, ObservableObject, NSTextFieldDelegate 
     package override var isFlipped: Bool { true }
     package override var acceptsFirstResponder: Bool { true }
 
-    package init(_ shot: Shot, selection: CGRect? = nil) {
+    package init(_ shot: Shot, selection: CGRect? = nil, pin: Bool = false) {
         inline = selection != nil
+        self.pin = pin
         edits = ImageEdits(shot, selection: selection)
         super.init(frame: selection ?? CGRect(x: 0, y: 0, width: 720, height: 400))
         wantsLayer = true
@@ -33,10 +36,11 @@ package final class EditorCanvas: NSView, ObservableObject, NSTextFieldDelegate 
     required init?(coder: NSCoder) { nil }
 
     // The capture view arbitrates between handles, moving and drawing.
-    package override func hitTest(_ point: NSPoint) -> NSView? { inline ? nil : super.hitTest(point) }
+    package override func hitTest(_ point: NSPoint) -> NSView? { inline || movingPin ? nil : super.hitTest(point) }
+    package override func acceptsFirstMouse(for event: NSEvent?) -> Bool { pin }
 
     package var imageFrame: CGRect {
-        if inline { return bounds }
+        if inline || pin { return bounds }
         let rect = edits.visible
         let zoom = min(3, max(1, bounds.width - 48) / rect.width, max(1, bounds.height - 48) / rect.height)
         let w = rect.width * zoom, h = rect.height * zoom
@@ -46,8 +50,8 @@ package final class EditorCanvas: NSView, ObservableObject, NSTextFieldDelegate 
     package override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let frame = imageFrame
-        if inline {
-            edits.draw(in: ctx, target: frame, includeSource: false)
+        if inline || pin {
+            edits.draw(in: ctx, target: frame, includeSource: pin)
             return
         }
         NSGradient(starting: NSColor(srgbRed: 0.15, green: 0.18, blue: 0.24, alpha: 1),
@@ -63,7 +67,7 @@ package final class EditorCanvas: NSView, ObservableObject, NSTextFieldDelegate 
     }
 
     package override func resetCursorRects() {
-        guard !inline else { return }
+        guard !inline, !movingPin else { return }
         addCursorRect(imageFrame, cursor: tool == .text ? .iBeam : .crosshair)
     }
 
@@ -101,7 +105,7 @@ package final class EditorCanvas: NSView, ObservableObject, NSTextFieldDelegate 
         let scale = area.width / frame.width
         let point = local.clamped(to: frame)
         return CGPoint(x: area.minX + (point.x - frame.minX) * scale,
-                       y: area.minY + (point.y - frame.minY) * scale)
+                       y: area.minY + (point.y - frame.minY) * area.height / frame.height)
     }
 
     package override func mouseDown(with event: NSEvent) {
@@ -168,7 +172,7 @@ package final class EditorCanvas: NSView, ObservableObject, NSTextFieldDelegate 
         field.usesSingleLineMode = true
         field.delegate = self
         let host = inline ? (superview ?? self) : self
-        let width = min(340, max(180, imageFrame.maxX - position.x))
+        let width = min(340, max(30, host.bounds.width - 16), max(180, imageFrame.maxX - position.x))
         field.frame = CGRect(origin: convert(position, to: host), size: CGSize(width: width, height: 28))
             .contained(in: host.bounds.insetBy(dx: 8, dy: 8))
         textOrigin = imagePoint(position)

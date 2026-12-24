@@ -41,9 +41,10 @@ package final class SettingsWindow: NSWindow {
     private let keys = HotKeys.shared
     private let login: LoginItem
 
-    package init(login: LoginItem) {
+    package init(login: LoginItem, history: ShotHistory, preferences: Bool = false) {
         self.login = login
-        let view = NSHostingView(rootView: SettingsView(keys: HotKeys.shared, login: login))
+        let view = NSHostingView(rootView: SettingsView(keys: HotKeys.shared, login: login, history: history,
+                                                        preferences: preferences))
         super.init(contentRect: CGRect(origin: .zero, size: view.fittingSize),
                    styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
@@ -95,8 +96,19 @@ package final class SettingsWindow: NSWindow {
 private struct SettingsView: View {
     @ObservedObject var keys: HotKeys
     let login: LoginItem
+    @ObservedObject var history: ShotHistory
+    @AppStorage("swipeToCapture") private var swipe = true
+    @StateObject private var page: SettingsPage
     @Environment(\.colorScheme) private var appearance
-    private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.0" }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.0" }
+
+    init(keys: HotKeys, login: LoginItem, history: ShotHistory, preferences: Bool = false) {
+        _keys = ObservedObject(wrappedValue: keys)
+        self.login = login
+        _history = ObservedObject(wrappedValue: history)
+        _page = StateObject(wrappedValue: SettingsPage(preferences: preferences))
+    }
     private var backdrop: Color {
         appearance == .dark ? Color(red: 0.105, green: 0.115, blue: 0.145) : Color(red: 0.949, green: 0.958, blue: 0.976)
     }
@@ -128,18 +140,49 @@ private struct SettingsView: View {
             }
             .padding(.leading, -6)
 
-            card { LoginItemRow(login: login, endRecording: keys.cancelRecording) }
+            Picker("设置页面", selection: $page.preferences) {
+                Text("快捷操作").tag(false)
+                Text("偏好与隐私").tag(true)
+            }
+            .pickerStyle(.segmented).labelsHidden().controlSize(.large)
+            .onChange(of: page.preferences) { keys.cancelRecording() }
 
+            Group {
+                if page.preferences {
+                    preferences.transition(.opacity)
+                } else {
+                    shortcuts.transition(.opacity)
+                }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: page.preferences)
+            Spacer(minLength: 0)
+            Label(history.enabled ? "最近 10 张仅保存在本机，不监听剪贴板" : "最近贴图已关闭，不监听剪贴板", systemImage: "lock")
+                .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 5)
+        .padding(.bottom, 17)
+        .frame(width: 550, height: 652, alignment: .topLeading)
+        .background(alignment: .top) {
+            LinearGradient(colors: [.blue.opacity(0.12), .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: 225)
+        }
+        .background(backdrop)
+    }
+
+    @ViewBuilder private var shortcuts: some View {
             VStack(alignment: .leading, spacing: 9) {
                 HStack {
                     heading("全局快捷键", symbol: "keyboard", tint: .blue)
                     Spacer()
-                    Button { keys.apply(Shortcut.defaults) } label: {
-                        Label("恢复默认", systemImage: "arrow.counterclockwise")
+                    Menu {
+                        Button("两键 · ⌘1 / ⌘2（默认）") { keys.apply(Shortcut.defaults) }
+                        Button("单手 · ⌘⇧1 / ⌘⇧2（避开标签切换）") { keys.apply(Shortcut.shifted) }
+                    } label: {
+                        Text(keys.shortcuts == Shortcut.defaults ? "两键方案" : keys.shortcuts == Shortcut.shifted ? "单手方案" : "自定义")
                     }
-                    .buttonStyle(.link).font(.system(size: 12))
-                    .disabled(keys.shortcuts == Shortcut.defaults && keys.recording == nil)
-                    .help("⌃⇧S 截图，⌃⇧V 贴图，⌃⇧H 隐藏或显示")
+                    .fixedSize()
                 }
                 .padding(.horizontal, 3)
                 card {
@@ -156,7 +199,8 @@ private struct SettingsView: View {
                     } else if keys.recording != nil {
                         Text("按下新组合键，Esc 取消，⌫ 清除。").foregroundStyle(.tint)
                     } else {
-                        Text("点击按键即可修改。⌃ Control   ⇧ Shift   ⌥ Option   ⌘ Command")
+                        Text(keys.shortcuts == Shortcut.defaults ? "两键方案占用 ⌘1 和 ⌘2，可能影响浏览器切换标签页；可在右侧菜单换为单手方案。" :
+                              "点按一行即可修改。⌘ Command    ⇧ Shift    ⌥ Option    ⌃ Control")
                     }
                 }
                 .font(.system(size: 12)).foregroundStyle(.secondary).frame(minHeight: 17)
@@ -166,24 +210,68 @@ private struct SettingsView: View {
             HStack(alignment: .top, spacing: 12) {
                 guide("截图标注", symbol: "pencil.tip", tint: .blue,
                       [("切换工具", "1 – 7"), ("调整选区", "V"), ("显隐工具栏", "Tab"),
-                       ("撤销 / 重做", "⌘Z / ⇧⌘Z"), ("复制 / 贴图", "回车 / ⌘T")])
+                       ("撤销 / 重做", "⌘Z / ⇧⌘Z"), ("复制 / 贴图", "回车 / 空格")])
                 guide("操作贴图", symbol: "pin.fill", tint: .teal,
                       [("缩放", "滚动或捏合"), ("不透明度", "⌥ + 滚动"),
-                       ("图片编辑", "右键 / ⌘E"), ("保存 PNG", "⌘S"), ("关闭贴图", "双击")])
+                       ("原位标注", "悬停 / ⌘E"), ("完成 / 取消", "回车 / Esc"), ("关闭贴图", "双击")])
             }
-            Label("仅在操作时读取屏幕或剪贴板，不保留历史记录。", systemImage: "lock")
-                .font(.system(size: 11.5)).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder private var preferences: some View {
+        heading("通用", symbol: "slider.horizontal.3", tint: .blue)
+        card {
+            VStack(spacing: 0) {
+                LoginItemRow(login: login, endRecording: keys.cancelRecording)
+                Divider().padding(.leading, 60)
+                option("双指下滑截图", detail: "将指针放在菜单栏图钉上，双指向下滑动", icon: "hand.draw.fill",
+                       tint: .blue, binding: $swipe)
+            }
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 5)
-        .padding(.bottom, 17)
-        .frame(width: 536, alignment: .leading)
-        .background(alignment: .top) {
-            LinearGradient(colors: [.blue.opacity(0.105), .clear], startPoint: .top, endPoint: .bottom)
-                .frame(height: 225)
+        heading("最近贴图", symbol: "clock.arrow.circlepath", tint: .teal)
+        card {
+            VStack(spacing: 0) {
+                option("保留最近 10 张", detail: "截图或贴图完成后保存到本机，重启后仍可选择", icon: "photo.stack.fill",
+                       tint: .teal, binding: Binding(get: { history.enabled }, set: { value in
+                    if value || confirmClear(disabling: true) { history.setEnabled(value) }
+                }))
+                Divider().padding(.leading, 60)
+                HStack {
+                    Text("本机记录  \(history.entries.count) / 10").foregroundStyle(.secondary).monospacedDigit()
+                    Spacer()
+                    Button("清空记录…") { if confirmClear(disabling: false) { history.clear() } }
+                        .disabled(history.entries.isEmpty && !history.busy)
+                }
+                .padding(.leading, 60).padding(.trailing, 17).frame(height: 48)
+                if let failure = history.failure { Text(failure).font(.caption).foregroundStyle(.orange).padding(8) }
+            }
         }
-        .background(backdrop)
+        guide("触控板操作", symbol: "hand.tap", tint: .indigo,
+              [("菜单栏图钉上双指下滑", "区域截图"), ("贴图上双指轻点两下", "原位标注"),
+               ("贴图上双指捏合", "缩放"), ("按住 ⌥ 双指滚动", "调整不透明度")])
+    }
+
+    private func option(_ title: String, detail: String, icon: String, tint: Color, binding: Binding<Bool>) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: 30, height: 30).background(tint.gradient, in: RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 13, weight: .medium))
+                Text(detail).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Toggle(title, isOn: binding).labelsHidden().toggleStyle(.switch)
+        }
+        .padding(.horizontal, 17).frame(height: 62)
+    }
+
+    private func confirmClear(disabling: Bool) -> Bool {
+        if history.entries.isEmpty && !history.busy { return true }
+        let alert = NSAlert()
+        alert.messageText = disabling ? "关闭并清空最近贴图？" : "清空最近贴图？"
+        alert.informativeText = "会删除本机的历史记录。已打开的贴图和另存的图片不受影响。"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: disabling ? "关闭并清空" : "清空记录").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
@@ -222,6 +310,14 @@ private struct SettingsView: View {
     }
 }
 
+private final class SettingsPage: ObservableObject {
+    @Published var preferences: Bool
+
+    init(preferences: Bool) {
+        self.preferences = preferences
+    }
+}
+
 final class HoverState: ObservableObject {
     @Published var active = false
 }
@@ -237,6 +333,7 @@ private struct ShortcutRow: View {
         switch command {
         case .capture: .blue
         case .paste: .teal
+        case .history: .orange
         case .toggle: .indigo
         }
     }
@@ -272,7 +369,7 @@ private struct ShortcutRow: View {
                 }
             }
             .padding(.horizontal, 17)
-            .frame(height: 56)
+            .frame(height: 49)
             .background(tint.opacity(listening ? 0.12 : hover.active ? 0.06 : 0))
             .contentShape(Rectangle())
         }
@@ -282,6 +379,7 @@ private struct ShortcutRow: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hover.active)
         .accessibilityLabel("修改\(command.title)快捷键")
         .accessibilityValue(keys.shortcuts[command]?.label ?? "未设置")
-        .help("点击后录制快捷键，Esc 取消，⌫ 清除")
+        .help(command == .history ? "点击后录制快捷键，Esc 取消，⌫ 清除。⇧⌘A 可能被 Finder 用于打开「应用程序」，可按需换键。" :
+              "点击后录制快捷键，Esc 取消，⌫ 清除")
     }
 }

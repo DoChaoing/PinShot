@@ -3,8 +3,8 @@ import AppKit
 // Ask Launch Services to launch only this build, then terminate just the new instance.
 let path = CommandLine.arguments.dropFirst().first ?? "dist/PinShot.app"
 let url = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
-let identifier = "local.pinshot.mac"
-guard Bundle(url: url)?.bundleIdentifier == identifier else {
+guard let identifier = Bundle(url: url)?.bundleIdentifier,
+      ["local.pinshot.mac", "local.pinshot.mac.dev"].contains(identifier) else {
     print("请指定 PinShot.app 路径")
     exit(1)
 }

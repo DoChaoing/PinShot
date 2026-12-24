@@ -1,11 +1,13 @@
 import AppKit
 
 enum CaptureControl: Equatable {
-    case move, tool(EditTool), undo, redo, ink(InkColor), width(CGFloat), finish(CaptureAction)
+    case move, dragPin, apply, tool(EditTool), undo, redo, ink(InkColor), width(CGFloat), finish(CaptureAction)
 
     var label: (title: String, symbol: String, key: String) {
         switch self {
         case .move: ("调整选区", "cursorarrow", "V")
+        case .dragPin: ("移动贴图", "hand.raised", "V")
+        case .apply: ("完成", "checkmark", "↩")
         case .tool(let tool): (tool.rawValue, tool.icon, tool.shortcut)
         case .undo: ("撤销", "arrow.uturn.backward", "⌘Z")
         case .redo: ("重做", "arrow.uturn.forward", "⇧⌘Z")
@@ -13,7 +15,7 @@ enum CaptureControl: Equatable {
         case .width(let size): (size == 2 ? "细" : size == 4 ? "中" : "粗", "", "")
         case .finish(.edit): ("独立编辑窗口", "arrow.up.forward.app", "⌘E")
         case .finish(.save): ("保存", "square.and.arrow.down", "⌘S")
-        case .finish(.pin): ("贴图", "pin", "⌘T")
+        case .finish(.pin): ("贴图", "pin", "空格 / ⌘V")
         case .finish(.cancel): ("取消", "xmark", "Esc")
         case .finish(.copy): ("复制", "doc.on.doc", "↩")
         }
@@ -26,7 +28,7 @@ final class CaptureToolbar: NSView {
     private var buttons: [CaptureButton] = []
     private var dividers: [CGRect] = []
 
-    init(maxWidth: CGFloat, palette: Bool = false, perform: @escaping (CaptureControl) -> Void) {
+    init(maxWidth: CGFloat, palette: Bool = false, pin: Bool = false, perform: @escaping (CaptureControl) -> Void) {
         super.init(frame: .zero)
         wantsLayer = true
         let shadow = NSShadow()
@@ -35,16 +37,19 @@ final class CaptureToolbar: NSView {
         shadow.shadowBlurRadius = 12
         self.shadow = shadow
 
-        let drawing: [CaptureControl] = [.move] + EditTool.allCases.map(CaptureControl.tool)
+        let drawing: [CaptureControl] = [pin ? .dragPin : .move] + EditTool.allCases.map(CaptureControl.tool)
         let history: [CaptureControl] = [.undo, .redo]
-        let outputs: [CaptureControl] = [.finish(.edit), .finish(.save), .finish(.pin), .finish(.cancel), .finish(.copy)]
+        let outputs: [CaptureControl] = pin
+            ? [.finish(.save), .finish(.copy), .finish(.cancel), .apply]
+            : [.finish(.edit), .finish(.save), .finish(.pin), .finish(.cancel), .finish(.copy)]
+        let primary: CaptureControl = pin ? .apply : .finish(.copy)
         let rows: [[[CaptureControl]]]
         if palette {
             rows = [[InkColor.allCases.map(CaptureControl.ink), [2, 4, 7].map(CaptureControl.width)]]
         } else if maxWidth < 538 {
             rows = [[drawing], [history, outputs]]
         } else if maxWidth >= 710 {
-            rows = [[[.move], Array(drawing[1...4]), Array(drawing[5...]), history, outputs]]
+            rows = [[[drawing[0]], Array(drawing[1...4]), Array(drawing[5...]), history, outputs]]
         } else {
             rows = [[drawing, history, outputs]]
         }
@@ -55,7 +60,7 @@ final class CaptureToolbar: NSView {
         var width: CGFloat = 0
         for (index, groups) in rows.enumerated() {
             let count = groups.reduce(0) { $0 + $1.count }
-            let hasCopy = groups.last?.last == .finish(.copy)
+            let hasCopy = groups.last?.last == primary
             let extra: CGFloat = hasCopy ? (wide ? 98 : 36) : 0
             let space = maxWidth - 12 - CGFloat(groups.count - 1) * 12 - extra
             let step = min(side + 2, floor(space / CGFloat(count)))
@@ -67,11 +72,12 @@ final class CaptureToolbar: NSView {
                     x += 12
                 }
                 for command in controls {
-                    let copy = command == .finish(.copy)
-                    let named = wide && (command == .finish(.pin) || command == .finish(.save))
+                    let copy = command == primary
+                    let named = wide && (command == (pin ? .finish(.copy) : .finish(.pin)) || command == .finish(.save))
                     let w = step - 2 + (copy ? (wide ? 42 : 36) : named ? 28 : 0)
                     let button = CaptureButton(frame: CGRect(x: x, y: y, width: w, height: side),
-                                               command: command, showTitle: copy || named, perform: perform)
+                                               command: command, primary: copy, showTitle: copy || named, perform: perform)
+                    if pin && command == .finish(.copy) { button.toolTip = "复制  ⌘C" }
                     addSubview(button)
                     buttons.append(button)
                     x += w + 2
@@ -87,13 +93,13 @@ final class CaptureToolbar: NSView {
     func update(tool: EditTool?, editor: EditorCanvas?) {
         for button in buttons {
             switch button.command {
-            case .move: button.active = tool == nil
+            case .move, .dragPin: button.active = tool == nil
             case .tool(let value): button.active = value == tool
             case .ink(let value): button.active = value == editor?.color
             case .width(let value): button.active = value == editor?.thickness
             case .undo: button.isEnabled = editor?.edits.canUndo == true
             case .redo: button.isEnabled = editor?.edits.canRedo == true
-            case .finish: break
+            case .finish, .apply: break
             }
         }
     }
@@ -118,6 +124,7 @@ final class CaptureToolbar: NSView {
 private final class CaptureButton: NSButton {
     let command: CaptureControl
     private let showTitle: Bool
+    private let primary: Bool
     private let perform: (CaptureControl) -> Void
     private var hovered = false
     var active = false {
@@ -128,8 +135,9 @@ private final class CaptureButton: NSButton {
         }
     }
 
-    init(frame: CGRect, command: CaptureControl, showTitle: Bool, perform: @escaping (CaptureControl) -> Void) {
+    init(frame: CGRect, command: CaptureControl, primary: Bool, showTitle: Bool, perform: @escaping (CaptureControl) -> Void) {
         self.command = command
+        self.primary = primary
         self.showTitle = showTitle
         self.perform = perform
         super.init(frame: frame)
@@ -154,7 +162,6 @@ private final class CaptureButton: NSButton {
 
     override func draw(_ dirtyRect: NSRect) {
         let tile = NSBezierPath(roundedRect: bounds, xRadius: 9, yRadius: 9)
-        let primary = command == .finish(.copy)
         if case .ink(let ink) = command {
             let box = CGRect(x: bounds.midX - 8, y: bounds.midY - 8, width: 16, height: 16)
             let circle = NSBezierPath(ovalIn: box)

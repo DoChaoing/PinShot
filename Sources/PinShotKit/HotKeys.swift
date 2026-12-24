@@ -3,13 +3,14 @@ import Carbon.HIToolbox
 import Combine
 
 package enum Command: UInt32, CaseIterable, Codable, Identifiable {
-    case capture = 1, paste = 3, toggle = 4
+    case capture = 1, paste = 3, history = 5, toggle = 4
     package var id: UInt32 { rawValue }
 
     var title: String {
         switch self {
         case .capture: "区域截图"
         case .paste: "剪贴板贴图"
+        case .history: "最近贴图"
         case .toggle: "隐藏或显示全部贴图"
         }
     }
@@ -18,6 +19,7 @@ package enum Command: UInt32, CaseIterable, Codable, Identifiable {
         switch self {
         case .capture: "viewfinder"
         case .paste: "pin"
+        case .history: "clock.arrow.circlepath"
         case .toggle: "rectangle.on.rectangle"
         }
     }
@@ -45,26 +47,44 @@ package struct Shortcut: Codable, Hashable {
     package init?(_ code: Int, flags: NSEvent.ModifierFlags = []) {
         let keys = flags.intersection([.control, .option, .shift, .command])
         let modified = !keys.intersection([.control, .option]).isEmpty || keys.contains([.command, .shift])
+            || (keys == .command && Self.keys[code]?.first?.isNumber == true)
         guard Self.functions.contains(code) || (modified && Self.keys[code] != nil) else { return nil }
         self.code = code
         modifiers = keys.rawValue
     }
 
     package static let defaults: [Command: Shortcut] = [
+        .capture: Shortcut(kVK_ANSI_1, flags: .command)!,
+        .paste: Shortcut(kVK_ANSI_2, flags: .command)!,
+        .history: Shortcut(kVK_ANSI_A, flags: [.command, .shift])!,
+        .toggle: Shortcut(kVK_ANSI_X, flags: [.command, .shift])!,
+    ]
+
+    package static let shifted = defaults.merging([
+        .capture: Shortcut(kVK_ANSI_1, flags: [.command, .shift])!,
+        .paste: Shortcut(kVK_ANSI_2, flags: [.command, .shift])!,
+    ]) { _, new in new }
+
+    private static let previousDefaults: [Command: Shortcut] = [
         .capture: Shortcut(kVK_ANSI_S, flags: [.control, .shift])!,
         .paste: Shortcut(kVK_ANSI_V, flags: [.control, .shift])!,
         .toggle: Shortcut(kVK_ANSI_H, flags: [.control, .shift])!,
     ]
 
-    package static func load(_ data: Data?) -> [Command: Shortcut] {
+    package static func load(_ data: Data?, legacy: Bool = true) -> [Command: Shortcut] {
         guard let data, var saved = try? JSONDecoder().decode([Command: Shortcut].self, from: data),
               saved.values.allSatisfy({ Shortcut($0.code, flags: $0.flags) == $0 }) else { return defaults }
-        // v0.1 saved all three slots even when the user edited only one.
+        guard legacy else { return saved }
+        // Leave customized and deliberately cleared keys alone.
         let previous: [Command: Int] = [.capture: kVK_F1, .paste: kVK_F3, .toggle: kVK_F4]
-        for (command, oldCode) in previous where saved[command] == Shortcut(oldCode) {
-            if let replacement = defaults[command], !saved.values.contains(replacement) {
+        for (command, oldCode) in previous {
+            if saved[command] == Shortcut(oldCode) || saved[command] == previousDefaults[command],
+               let replacement = defaults[command], !saved.values.contains(replacement) {
                 saved[command] = replacement
             }
+        }
+        if saved[.history] == nil {
+            if let shortcut = defaults[.history], !saved.values.contains(shortcut) { saved[.history] = shortcut }
         }
         return saved
     }
@@ -142,14 +162,15 @@ package final class HotKeys: ObservableObject {
     @Published package private(set) var recording: Command?
     @Published package private(set) var warning: String?
 
-    private static let preference = "shortcuts.v1"
+    private static let preference = "shortcuts.v2"
     private var handler: EventHandlerRef?
     private var registrations: [Command: EventHotKeyRef] = [:]
     private var systemBindings: Set<Shortcut> = []
     private var action: ((Command) -> Void)?
 
     private init() {
-        shortcuts = Shortcut.load(UserDefaults.standard.data(forKey: Self.preference))
+        let saved = UserDefaults.standard.data(forKey: Self.preference)
+        shortcuts = Shortcut.load(saved ?? UserDefaults.standard.data(forKey: "shortcuts.v1"), legacy: saved == nil)
     }
 
     package func start(action: @escaping (Command) -> Void) {
@@ -256,7 +277,7 @@ package final class HotKeys: ObservableObject {
             warning = nil
             persist()
         } else {
-            warning = "请用 ⌃、⌥ 或 ⇧⌘ 搭配字母或数字。"
+            warning = "请用 ⌘ 搭配数字，或用 ⇧⌘、⌥、⌃ 搭配字母或数字。"
         }
     }
 

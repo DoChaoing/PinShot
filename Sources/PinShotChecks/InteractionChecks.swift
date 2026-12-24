@@ -21,6 +21,7 @@ extension Checks {
         let commands: [(NSEvent, CaptureAction)] = [
             (key(kVK_Return, "\r"), .copy), (key(kVK_ANSI_C, "c", .command), .copy),
             (key(kVK_ANSI_T, "t", .command), .pin), (key(kVK_ANSI_S, "s", .command), .save),
+            (key(kVK_ANSI_V, "v", .command), .pin), (key(kVK_Space, " "), .pin),
             (key(kVK_ANSI_E, "e", .command), .edit),
             (key(kVK_Escape, "\u{1b}"), .cancel),
         ]
@@ -103,7 +104,7 @@ extension Checks {
         first.setOpacity(1.2)
         try check(first.alphaValue == 1, "不透明度上限")
         let menu = first.contentView?.menu(for: mouse(.rightMouseDown, .zero))
-        try check(menu?.item(withTitle: "编辑图片…")?.keyEquivalent == "e", "贴图右键编辑")
+        try check(menu?.item(withTitle: "原位标注")?.keyEquivalent == "e", "贴图右键编辑")
         let cropped = CGRect(x: 40, y: 80, width: 210, height: 160)
         first.setOpacity(0.6)
         first.zoom(to: 1.5)
@@ -130,10 +131,13 @@ extension Checks {
         try check(pins.panels.isEmpty && !pins.hidden, "关闭已隐藏的全部贴图")
     }
 
-    static func shortcuts() throws {
-        try check(Shortcut.defaults[.capture]?.label == "⌃⇧S", "默认截图键")
-        try check(Shortcut.defaults[.paste]?.label == "⌃⇧V", "默认贴图键")
-        try check(Shortcut.defaults[.toggle]?.label == "⌃⇧H", "默认显隐键")
+    static func shortcuts() async throws {
+        try check(Shortcut.defaults[.capture]?.label == "⌘1", "默认截图键")
+        try check(Shortcut.defaults[.paste]?.label == "⌘2", "默认贴图键")
+        try check(Shortcut.defaults[.history]?.label == "⇧⌘A", "默认最近贴图键")
+        try check(Shortcut.defaults[.toggle]?.label == "⇧⌘X", "默认显隐键")
+        try check(Shortcut.shifted[.paste]?.label == "⇧⌘2" && Shortcut.shifted[.capture]?.label == "⇧⌘1", "单手三键方案")
+        try check(Shortcut(kVK_ANSI_V, flags: .command) == nil, "不拦截正常粘贴")
         try check(Shortcut.defaults.values.allSatisfy { !$0.reserved }, "默认键避开功能键和系统截屏")
         try check(Shortcut(kVK_ANSI_X) == nil && Shortcut(kVK_ANSI_C, flags: .command) == nil,
                   "不接受单字母和普通 ⌘ 字母键")
@@ -143,13 +147,31 @@ extension Checks {
         let migrated = Shortcut.load(try JSONEncoder().encode(legacy))
         try check(migrated[.capture] == Shortcut.defaults[.capture], "迁移旧默认键")
         try check(migrated[.paste] == custom && migrated[.toggle] == nil, "保留自定义及用户清除的快捷键")
+        let oldBindings: [Command: Shortcut] = [.capture: Shortcut(kVK_ANSI_S, flags: [.control, .shift])!,
+                                                .paste: Shortcut(kVK_ANSI_V, flags: [.control, .shift])!,
+                                                .toggle: Shortcut(kVK_ANSI_H, flags: [.control, .shift])!]
+        let oldData = try JSONEncoder().encode(oldBindings)
+        try check(Shortcut.load(oldData) == Shortcut.defaults, "旧版默认组合升级到 Command")
+        try check(Shortcut.load(oldData, legacy: false) == oldBindings, "新方案不复写用户自定义及清除的历史快捷键")
         let reserved = Shortcut.systemBindings()
         print("默认组合与已启用的系统快捷键重叠：\(reserved.intersection(Shortcut.defaults.values).count)")
-        if let icon = NSImage(contentsOfFile: "dist/0.4.0/PinShot.app/Contents/Resources/PinShot.icns")
+        if let icon = NSImage(contentsOfFile: "dist/PinShot.app/Contents/Resources/PinShot.icns")
             ?? NSImage(contentsOfFile: "/Applications/PinShot.app/Contents/Resources/PinShot.icns") {
             NSApp.applicationIconImage = icon
         }
-        let settings = SettingsWindow(login: LoginItem(read: { .notRegistered }, change: { _ in }))
+        let folder = FileManager.default.temporaryDirectory.appending(path: "PinShotSettings-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let history = ShotHistory(directory: folder)
+        for (index, size) in [CGSize(width: 900, height: 560), CGSize(width: 640, height: 400), CGSize(width: 420, height: 640)].enumerated() {
+            let base = try gradient(size: size)
+            var edits = ImageEdits(base)
+            edits.add(.arrow, [CGPoint(x: size.width * 0.62, y: size.height * 0.32),
+                               CGPoint(x: size.width * 0.32, y: size.height * 0.64)], color: InkColor.allCases[index])
+            history.remember(try edits.render())
+        }
+        await history.flush()
+        let login = LoginItem(read: { .notRegistered }, change: { _ in })
+        let settings = SettingsWindow(login: login, history: history)
         defer { settings.close() }
         try check(settings.frame.width >= 490 && settings.frame.height > 400, "创建中文设置窗口")
         if let view = settings.contentView {
@@ -157,6 +179,15 @@ extension Checks {
             try renderIfRequested(view, name: "settings")
             settings.appearance = NSAppearance(named: .darkAqua)
             try renderIfRequested(view, name: "settings-dark")
+        }
+        try check(history.entries.count == 3, "设置页显示本机记录数量")
+        let preferences = SettingsWindow(login: login, history: history, preferences: true)
+        defer { preferences.close() }
+        if let view = preferences.contentView {
+            preferences.appearance = NSAppearance(named: .aqua)
+            try renderIfRequested(view, name: "settings-preferences")
+            preferences.appearance = NSAppearance(named: .darkAqua)
+            try renderIfRequested(view, name: "settings-preferences-dark")
         }
 
         let keys = HotKeys.shared
@@ -196,7 +227,7 @@ extension Checks {
             try check(keys.recording == .capture && keys.warning != nil && keys.shortcuts[.capture] == old,
                       "快捷键已占用时保留旧绑定")
         }
-        settings.sendEvent(key(kVK_ANSI_V, "v", [.control, .shift]))
+        settings.sendEvent(key(kVK_ANSI_2, "2", [.command]))
         try check(keys.recording == .capture && keys.warning?.contains("剪贴板贴图") == true, "检测重复快捷键")
         settings.sendEvent(key(kVK_Escape, "\u{1b}"))
         try check(keys.recording == nil && keys.warning == nil, "Esc 取消快捷键录制")
@@ -210,9 +241,10 @@ extension Checks {
         try check(menu.item(withTitle: "打开图片编辑…")?.isEnabled == true, "菜单栏有图片编辑入口")
         let paste = menu.item(withTitle: "剪贴板贴图")
         let unavailable = HotKeys.shared.unavailable.contains(.paste)
-        try check(paste?.keyEquivalent == (unavailable ? "" : "v"), "菜单栏仅展示可用快捷键")
+        try check(paste?.keyEquivalent == (unavailable ? "" : "2"), "菜单栏仅展示可用快捷键")
+        try check(menu.item(withTitle: "最近贴图…") != nil, "菜单栏选择历史贴图")
         if !unavailable {
-            try check(paste?.keyEquivalentModifierMask == [.control, .shift], "菜单显示 ⌃⇧ 修饰键")
+            try check(paste?.keyEquivalentModifierMask == [.command], "菜单显示 ⌘ 修饰键")
         }
         try check(menu.item(withTitle: "隐藏全部贴图")?.isEnabled == false, "无贴图时停用显隐")
     }

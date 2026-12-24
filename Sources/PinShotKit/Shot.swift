@@ -18,13 +18,17 @@ enum ShotError: LocalizedError {
 }
 
 package struct Shot: Sendable {
+    package let id: UUID
     package let image: CGImage
     package let size: CGSize
 
-    package init(_ image: CGImage, size: CGSize) {
+    package init(_ image: CGImage, size: CGSize, id: UUID = UUID()) {
+        self.id = id
         self.image = image
         self.size = size
     }
+
+    func identified(by id: UUID) -> Shot { Shot(image, size: size, id: id) }
 
     package func cropped(to selection: CGRect) throws -> Shot {
         let geometry = CaptureGeometry(screen: CGRect(origin: .zero, size: size),
@@ -107,7 +111,7 @@ package struct Shot: Sendable {
         throw ShotError.clipboardEmpty
     }
 
-    @MainActor package func copy(to board: NSPasteboard) throws -> Task<Bool, Error> {
+    @MainActor package func copy(to board: NSPasteboard, onEncode: ((Task<Data, Error>) -> Void)? = nil) throws -> Task<Bool, Error> {
         // Publish a promise immediately so an early ⌘V cannot paste the previous image.
         let provider = PNGProvider()
         let encoding = provider.encode(self)
@@ -115,6 +119,7 @@ package struct Shot: Sendable {
         guard item.setDataProvider(provider, forTypes: [.png]) else { throw ShotError.clipboardWrite }
         board.prepareForNewContents(with: .currentHostOnly)
         guard board.writeObjects([item]) else { throw ShotError.clipboardWrite }
+        onEncode?(encoding)
         let version = board.changeCount
         return Task {
             let data = try await encoding.value
@@ -151,11 +156,14 @@ private final class PNGProvider: NSObject, NSPasteboardItemDataProvider, Sendabl
 
 @MainActor
 enum ImageActions {
+    static weak var history: ShotHistory?
+    private static var lastClipboard: (change: Int, id: UUID)?
     private static var pending = 0
     private static var terminating = false
     private static var encoding: (change: Int, shot: Shot)?
 
     static func shouldTerminate() -> NSApplication.TerminateReply {
+        if let history, history.busy { write { await history.flush() } }
         guard pending > 0 else { return .terminateNow }
         terminating = true
         return .terminateLater
@@ -166,7 +174,14 @@ enum ImageActions {
         Task {
             defer {
                 pending -= 1
-                if pending == 0, terminating { NSApp.reply(toApplicationShouldTerminate: true) }
+                if pending == 0, terminating {
+                    // Clipboard encoding and history thumbnails can finish on separate
+                    // tasks. Wait for the record writer before allowing the app to quit.
+                    Task {
+                        await ImageActions.history?.flush()
+                        NSApp.reply(toApplicationShouldTerminate: true)
+                    }
+                }
             }
             do { try await operation() } catch { showError(error) }
         }
@@ -174,8 +189,9 @@ enum ImageActions {
 
     static func copy(_ shot: Shot) {
         do {
-            let copy = try shot.copy(to: .general)
+            let copy = try shot.copy(to: .general) { history?.remember(shot, encoding: $0) }
             let change = NSPasteboard.general.changeCount
+            lastClipboard = (change, shot.id)
             encoding = (change, shot)
             write {
                 defer { if encoding?.change == change { encoding = nil } }
@@ -187,7 +203,11 @@ enum ImageActions {
     static func paste() async throws -> Shot {
         // A quick copy → pin should not wait for our own provider or decode the same pixels again.
         if let encoding, encoding.change == NSPasteboard.general.changeCount { return encoding.shot }
-        return try await Shot.read(from: .general)
+        let change = NSPasteboard.general.changeCount
+        let shot = try await Shot.read(from: .general)
+        if let lastClipboard, lastClipboard.change == change { return shot.identified(by: lastClipboard.id) }
+        lastClipboard = (change, shot.id)
+        return shot
     }
 
     static func save(_ shot: Shot) {
@@ -202,7 +222,11 @@ enum ImageActions {
         panel.title = "保存图片"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         write {
-            try await Task.detached(priority: .userInitiated) { try shot.save(to: url) }.value
+            let encoding = Task.detached(priority: .userInitiated) { try shot.png() }
+            let data = try await encoding.value
+            try await Task.detached(priority: .userInitiated) { try data.write(to: url, options: .atomic) }.value
+            history?.remember(shot, encoding: encoding)
+            if terminating { await history?.flush() }
             Feedback.show("图片已保存")
         }
     }

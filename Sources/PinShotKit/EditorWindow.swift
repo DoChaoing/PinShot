@@ -100,7 +100,7 @@ package final class EditorWindow: NSWindow {
             self.canvas.exporting = false
             self.export = nil
             do {
-                let image = try result.get()
+                let image = try result.get().identified(by: snapshot.source.id)
                 switch action {
                 case .copy: ImageActions.copy(image)
                 case .save: ImageActions.save(image)

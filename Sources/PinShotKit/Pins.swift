@@ -5,25 +5,38 @@ package final class PinCollection {
     package private(set) var panels: [PinPanel] = []
     package private(set) var hidden = false
     var onEdit: ((PinPanel) -> Void)?
+    var onChange: ((Shot) -> Void)?
 
     package init() {}
 
-    package func add(_ shot: Shot, frame: CGRect) {
+    @discardableResult package func add(_ shot: Shot, frame: CGRect) -> PinPanel {
         // A new pin must not expose other images the user deliberately hid.
         let panel = PinPanel(shot: shot, frame: frame)
         panel.onEdit = onEdit
+        panel.onChange = onChange
         panel.onClose = { [weak self] closed in
             self?.panels.removeAll { $0 === closed }
         }
         panels.append(panel)
         panel.orderFrontRegardless()
+        // A new pin is ready for direct editing with 1–7, ⌘E and ⌘C without
+        // requiring a preliminary click. Nonactivating panels can be key alone.
+        panel.makeKeyAndOrderFront(nil)
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let animation = CABasicAnimation(keyPath: "opacity")
+            animation.fromValue = 0.4
+            animation.toValue = 1
+            animation.duration = 0.11
+            panel.contentView?.layer?.add(animation, forKey: "pin")
+        }
+        return panel
     }
 
     package func toggle() {
         guard !panels.isEmpty else { return }
         hidden.toggle()
         for panel in panels {
-            if hidden { panel.orderOut(nil) } else { panel.orderFrontRegardless() }
+            if hidden { panel.orderOut(nil) } else { panel.orderFrontRegardless(); panel.restoreTools() }
         }
     }
 
@@ -50,6 +63,11 @@ package final class PinPanel: NSPanel {
     private var pendingZoom: (factor: CGFloat, anchor: CGPoint)?
     var onClose: ((PinPanel) -> Void)?
     var onEdit: ((PinPanel) -> Void)?
+    var onChange: ((Shot) -> Void)?
+    private var editing: PinTools?
+    package var editor: EditorCanvas? { editing?.editor }
+    package var toolsView: NSView? { editing?.contentView }
+    package func waitForRender() async { await editing?.waitForRender() }
     package var scale: CGFloat { frame.width / shot.size.width }
 
     package init(shot: Shot, frame: CGRect) {
@@ -73,6 +91,8 @@ package final class PinPanel: NSPanel {
 
     package override func close() {
         stopZooming()
+        editing?.detach()
+        editing = nil
         super.close()
         onClose?(self)
         onClose = nil
@@ -80,6 +100,7 @@ package final class PinPanel: NSPanel {
 
     package override func orderOut(_ sender: Any?) {
         stopZooming()
+        editing?.orderOut(nil)
         super.orderOut(sender)
     }
 
@@ -92,7 +113,7 @@ package final class PinPanel: NSPanel {
     // The first tick responds immediately. During a burst, consume all accumulated
     // input at the display's cadence, then disconnect on the first idle frame.
     package func queueZoom(by factor: CGFloat, anchor: CGPoint) {
-        guard factor.isFinite, factor > 0, factor != 1 else { return }
+        guard editing == nil, factor.isFinite, factor > 0, factor != 1 else { return }
         if refreshLink == nil {
             zoom(to: scale * factor, anchor: anchor)
             let link = canvas.displayLink(target: self, selector: #selector(displayTick(_:)))
@@ -116,6 +137,7 @@ package final class PinPanel: NSPanel {
     }
 
     package func zoom(to scale: CGFloat, anchor: CGPoint? = nil) {
+        guard editing == nil else { return }
         let center = CGPoint(x: frame.midX, y: frame.midY)
         // Bound the backing store even for very large images pasted from other applications.
         let display = screen?.frame.size ?? CGSize(width: 2560, height: 1600)
@@ -132,23 +154,48 @@ package final class PinPanel: NSPanel {
     }
 
     package func replace(with result: Shot, visible: CGRect) {
+        guard editing == nil else { return }
         stopZooming()
         let sx = frame.width / shot.size.width, sy = frame.height / shot.size.height
         let target = CGRect(x: frame.minX + visible.minX * sx, y: frame.maxY - visible.maxY * sy,
                             width: max(1, visible.width * sx), height: max(1, visible.height * sy))
-        shot = result
+        shot = result.identified(by: shot.id)
         canvas.replaceImage(result.image)
         setFrame(target, display: true)
+        onChange?(shot)
     }
+
+    package func beginEditing(_ tool: EditTool = .arrow) {
+        guard editing == nil else { return }
+        stopZooming()
+        canvas.hideControls(animated: false)
+        let tools = PinTools(pin: self)
+        editing = tools
+        canvas.layer?.contents = nil
+        tools.attach(tool: tool)
+    }
+
+    func finishEditing(_ result: Shot?) {
+        guard let editing else { return }
+        editing.detach()
+        self.editing = nil
+        if let result { shot = result.identified(by: shot.id) }
+        canvas.replaceImage(shot.image)
+        makeFirstResponder(canvas)
+        if result != nil { onChange?(shot) }
+    }
+
+    func restoreTools() { editing?.layoutBar() }
 
     @objc private func chooseOpacity(_ item: NSMenuItem) { setOpacity(CGFloat(item.tag) / 100) }
     @objc private func originalSize() { stopZooming(); zoom(to: 1) }
     @objc private func zoomIn() { stopZooming(); zoom(to: scale * 1.2) }
     @objc private func zoomOut() { stopZooming(); zoom(to: scale / 1.2) }
-    @objc private func copyShot() { ImageActions.copy(shot) }
-    @objc private func editShot() { onEdit?(self) }
+    @objc func copyShot() { ImageActions.copy(shot) }
+    @objc func editShot() { beginEditing() }
+    @objc private func openEditor() { onEdit?(self) }
     @objc private func saveShot() { ImageActions.save(shot) }
-    @objc private func closeShot() { close() }
+    @objc func closeShot() { close() }
 
     func contextMenu() -> NSMenu {
         let menu = NSMenu()
@@ -158,7 +205,8 @@ package final class PinPanel: NSPanel {
             item.image = NSImage(systemSymbolName: icon, accessibilityDescription: title)
         }
         add("复制图片", #selector(copyShot), "c", "doc.on.doc")
-        add("编辑图片…", #selector(editShot), "e", "square.and.pencil")
+        add("原位标注", #selector(editShot), "e", "pencil.tip")
+        add("在独立窗口编辑…", #selector(openEditor), "", "arrow.up.forward.app")
         add("保存为 PNG…", #selector(saveShot), "s", "square.and.arrow.down")
         menu.addItem(.separator())
         add("放大", #selector(zoomIn), "=", "plus.magnifyingglass")
@@ -181,7 +229,18 @@ package final class PinPanel: NSPanel {
     }
 
     package override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let editing {
+            if let field = firstResponder as? NSTextView {
+                if field.handleEditingShortcut(event) { return true }
+                if !event.modifierFlags.contains(.command) { return super.performKeyEquivalent(with: event) }
+            }
+            return editing.handle(event) || super.performKeyEquivalent(with: event)
+        }
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if flags.isEmpty, let tool = EditTool.matching(event.charactersIgnoringModifiers) {
+            beginEditing(tool)
+            return true
+        }
         if flags == .command || (flags == [.command, .shift] && event.charactersIgnoringModifiers == "+") {
             switch event.charactersIgnoringModifiers?.lowercased() {
             case "c": copyShot()
@@ -198,7 +257,14 @@ package final class PinPanel: NSPanel {
         return super.performKeyEquivalent(with: event)
     }
 
-    package override func cancelOperation(_ sender: Any?) { close() }
+    package override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, !(firstResponder is NSTextView), performKeyEquivalent(with: event) { return }
+        super.sendEvent(event)
+    }
+
+    package override func cancelOperation(_ sender: Any?) {
+        if let editing { editing.cancel() } else { close() }
+    }
 }
 
 @MainActor
@@ -207,9 +273,11 @@ private final class PinView: NSView {
     private var image: CGImage
     private let badge = Badge()
     private var dismiss: Timer?
+    private var controlsGeneration = 0
     override var acceptsFirstResponder: Bool { true }
     override var wantsUpdateLayer: Bool { true }
-    override func updateLayer() { layer?.contents = image }
+    override func updateLayer() { layer?.contents = panel?.editor == nil ? image : nil }
+    private let controls = NSView(frame: NSRect(x: 0, y: 0, width: 96, height: 34))
 
     init(shot: Shot) {
         self.image = shot.image
@@ -221,7 +289,27 @@ private final class PinView: NSView {
         layer?.minificationFilter = .linear
         badge.isHidden = true
         addSubview(badge)
-        setAccessibilityLabel("贴图，右键查看更多操作")
+        controls.wantsLayer = true
+        controls.layer?.cornerRadius = 11
+        controls.layer?.backgroundColor = Ink.background.cgColor
+        controls.layer?.borderWidth = 0.8
+        controls.layer?.borderColor = Ink.edge.cgColor
+        controls.isHidden = true
+        addSubview(controls)
+        for (i, spec) in [("pencil.tip", "原位标注  ⌘E", #selector(PinPanel.editShot)),
+                          ("doc.on.doc", "复制  ⌘C", #selector(PinPanel.copyShot)),
+                          ("xmark", "关闭贴图  ⌘W", #selector(PinPanel.closeShot))].enumerated() {
+            let button = NSButton(image: Ink.symbol(spec.0, size: 14, color: i == 0 ? Ink.cyan : .white)!,
+                                  target: nil, action: spec.2)
+            button.isBordered = false
+            button.frame = CGRect(x: 3 + i * 30, y: 2, width: 30, height: 30)
+            button.toolTip = spec.1
+            button.setAccessibilityLabel(spec.1)
+            controls.addSubview(button)
+        }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+        setAccessibilityLabel("贴图，⌘E 原位标注，右键查看更多操作")
     }
 
     required init?(coder: NSCoder) { nil }
@@ -233,20 +321,78 @@ private final class PinView: NSView {
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func menu(for event: NSEvent) -> NSMenu? { panel?.contextMenu() }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+    override func menu(for event: NSEvent) -> NSMenu? { panel?.editor == nil ? panel?.contextMenu() : nil }
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .openHand)
+        if !controls.isHidden { addCursorRect(controls.frame, cursor: .arrow) }
+    }
+
+    override func layout() {
+        super.layout()
+        controls.setFrameOrigin(CGPoint(x: bounds.maxX - 104, y: bounds.maxY - 42))
+        if bounds.width < 112 || bounds.height < 52 {
+            controlsGeneration += 1
+            controls.isHidden = true
+            controls.alphaValue = 1
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) { revealControls() }
+    override func mouseExited(with event: NSEvent) { hideControls() }
+    func hideControls(animated: Bool = true) {
+        controlsGeneration += 1
+        let generation = controlsGeneration
+        badge.isHidden = true
+        window?.invalidateCursorRects(for: self)
+        guard !controls.isHidden else { return }
+        if !animated || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            controls.isHidden = true
+            controls.alphaValue = 1
+            return
+        }
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.12
+            controls.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.controlsGeneration == generation else { return }
+                self.controls.isHidden = true
+                self.controls.alphaValue = 1
+            }
+        })
+    }
+
+    private func revealControls() {
+        guard panel?.editor == nil, bounds.width >= 112, bounds.height >= 52 else { return }
+        for case let button as NSButton in controls.subviews { button.target = panel }
+        controlsGeneration += 1
+        controls.isHidden = false
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            controls.alphaValue = 1
+        } else {
+            controls.alphaValue = 0
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.14
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                controls.animator().alphaValue = 1
+            }
+        }
+        window?.invalidateCursorRects(for: self)
+    }
+    override func smartMagnify(with event: NSEvent) { panel?.beginEditing() }
 
     override func mouseDown(with event: NSEvent) {
-        if event.clickCount == 2 {
+        if event.clickCount == 2 && panel?.editor == nil {
             panel?.close()
         } else {
             panel?.makeKeyAndOrderFront(nil)
             panel?.performDrag(with: event)
+            panel?.restoreTools()
         }
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard let panel, event.scrollingDeltaY != 0, event.momentumPhase.isEmpty else { return }
+        guard let panel, panel.editor == nil, event.scrollingDeltaY != 0, event.momentumPhase.isEmpty else { return }
         let step = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.006 : 0.09)
         if event.modifierFlags.contains(.option) {
             panel.setOpacity(panel.alphaValue + step)

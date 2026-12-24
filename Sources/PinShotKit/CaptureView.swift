@@ -78,7 +78,7 @@ package final class CaptureView: NSView {
         case .ink(let ink): editor?.color = ink
         case .width(let width): editor?.thickness = width
         case .undo, .redo: editor?.step(redo: command == .redo)
-        case .finish: break
+        case .finish, .dragPin, .apply: break
         }
         refresh()
     }
@@ -251,6 +251,7 @@ package final class CaptureView: NSView {
             return true
         }
         if flags.isEmpty, selection.rect != nil, !selection.isDragging, editor?.isDrawing != true {
+            if code == kVK_Space { finish(.pin); return true }
             if key == "v" { perform(.move); return true }
             if let value = EditTool.matching(key) {
                 perform(.tool(value))
@@ -272,7 +273,7 @@ package final class CaptureView: NSView {
         default:
             guard flags == .command else { return false }
             switch event.charactersIgnoringModifiers?.lowercased() {
-            case "t": finish(.pin)
+            case "t", "v": finish(.pin)
             case "e": finish(.edit)
             case "c": finish(.copy)
             case "s": finish(.save)

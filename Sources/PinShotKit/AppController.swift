@@ -9,19 +9,45 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
     private var statusItem: NSStatusItem?
     private var overlay: CapturePanel?
     private var capturing = false
-    private lazy var settings = SettingsWindow(login: .system())
+    private lazy var history = ShotHistory.application()
+    private lazy var settings = SettingsWindow(login: .system(), history: history)
+    private var swipe = StatusSwipe()
+    private var monitor: Any?
+    private var shelf: HistoryPanel?
+    private var copyingSelection = false
+    private var pinAfterCopy = false
 
     package override init() { super.init() }
 
     package func applicationDidFinishLaunching(_ notification: Notification) {
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         status.button?.image = StatusGlyph.make()
-        status.button?.toolTip = "PinShot · 截图与贴图"
+        status.button?.toolTip = "PinShot · 截图与贴图 · 图钉上双指下滑可截图"
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.delegate = self
         status.menu = menu
         statusItem = status
+        ImageActions.history = history
+        UserDefaults.standard.register(defaults: ["swipeToCapture": true])
+        // Only events delivered to PinShot. Do not observe gestures in other apps.
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            guard let self, let button = self.statusItem?.button,
+                  UserDefaults.standard.bool(forKey: "swipeToCapture") else { return event }
+            let iconFrame = button.window?.convertToScreen(button.convert(button.bounds, to: nil))
+            let over = event.window === button.window
+                ? button.bounds.contains(button.convert(event.locationInWindow, from: nil))
+                : (iconFrame?.contains(NSEvent.mouseLocation) ?? false)
+            if self.swipe.accept(x: event.scrollingDeltaX, y: event.scrollingDeltaY,
+                                 inverted: event.isDirectionInvertedFromDevice, phase: event.phase,
+                                 precise: event.hasPreciseScrollingDeltas, momentum: !event.momentumPhase.isEmpty,
+                                 overIcon: over) {
+                self.perform(.capture)
+                return nil
+            }
+            return event
+        }
+        pins.onChange = { [weak self] image in self?.history.remember(image) }
         pins.onEdit = { [weak self] panel in
             self?.edit(panel.shot, pin: panel)
         }
@@ -44,6 +70,7 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
     }
 
     package func applicationWillTerminate(_ notification: Notification) {
+        if let monitor { NSEvent.removeMonitor(monitor) }
         keys.stop()
     }
 
@@ -67,6 +94,7 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
         menu.addItem(.sectionHeader(title: "PinShot"))
         add("区域截图", "viewfinder", #selector(capture), command: .capture, enabled: available)
         add("剪贴板贴图", "pin", #selector(paste), command: .paste, enabled: available)
+        add("最近贴图…", "clock.arrow.circlepath", #selector(recent), command: .history, enabled: available)
         add("打开图片编辑…", "square.and.pencil", #selector(openImage), enabled: available)
         menu.addItem(.separator())
         let toggleTitle = pins.hidden ? "显示全部贴图" : "隐藏全部贴图"
@@ -84,6 +112,7 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
 
     @objc private func capture() { perform(.capture, fromMenu: true) }
     @objc private func paste() { perform(.paste) }
+    @objc private func recent() { perform(.history) }
     @objc private func toggle() { perform(.toggle) }
     @objc private func openSettings() {
         guard overlay == nil, !capturing else { return }
@@ -121,8 +150,10 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
                 let frame = CGRect(x: sourceFrame.minX + visible.minX, y: sourceFrame.maxY - visible.maxY,
                                    width: result.size.width, height: result.size.height)
                 pins.add(result, frame: frame)
+                history.remember(result)
             } else if let screen = NSScreen.atPointer {
                 pins.add(result, frame: PinGeometry.fitted(result.size, near: NSEvent.mouseLocation, in: screen.visibleFrame))
+                history.remember(result)
             }
         }
         editor.onClose = { [weak self] closed in self?.editors.removeAll { $0 === closed } }
@@ -135,14 +166,33 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
         NSApp.activate()
         let alert = NSAlert()
         alert.messageText = "关闭全部 \(pins.panels.count) 张贴图？"
-        alert.informativeText = "未保存的贴图将无法恢复。"
+        alert.informativeText = "未完成的编辑将丢失。关闭窗口不会清空最近贴图。"
         alert.addButton(withTitle: "关闭全部")
         alert.addButton(withTitle: "取消")
         if alert.runModal() == .alertFirstButtonReturn { pins.closeAll() }
     }
 
+    private func showHistory(at point: CGPoint, screen: NSScreen) {
+        if shelf?.isVisible == true { shelf?.orderOut(nil); return }
+        let panel = HistoryPanel(history: history) { [weak self] image, edit in
+            guard let self else { return }
+            let frame = PinGeometry.fitted(image.size, near: point, in: screen.visibleFrame)
+            let pin = self.pins.add(image, frame: frame)
+            if edit { pin.beginEditing() }
+        }
+        shelf = panel
+        panel.present(at: point, in: screen.visibleFrame)
+    }
+
     private func perform(_ command: Command, fromMenu: Bool = false) {
+        if command == .paste, let overlay {
+            if !(overlay.firstResponder is NSTextView) { overlay.canvas.finish(.pin) }
+            return
+        }
+        if command == .paste && copyingSelection { pinAfterCopy = true; return }
         guard overlay == nil, !capturing, NSApp.modalWindow == nil else { return }
+        let dismissedShelf = shelf?.isVisible == true
+        if command != .history { shelf?.orderOut(nil) }
         switch command {
         case .capture:
             guard let screen = NSScreen.atPointer else { return }
@@ -153,8 +203,8 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
                     capturing = false
                     Feedback.capturing = overlay != nil
                 }
-                // Let the menu disappear before freezing the display.
-                if fromMenu { try? await Task.sleep(for: .milliseconds(160)) }
+                // Let the menu or recent shelf disappear before freezing the display.
+                if fromMenu || dismissedShelf { try? await Task.sleep(for: .milliseconds(160)) }
                 guard ScreenAccess.ensure() else { return }
                 do {
                     let shot = try await ScreenSource.snapshot(of: screen)
@@ -176,10 +226,15 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
                     let shot = try await ImageActions.paste()
                     let frame = PinGeometry.fitted(shot.size, near: location, in: screen.visibleFrame)
                     pins.add(shot, frame: frame)
+                    if !history.entries.contains(where: { $0.id == shot.id }) { history.remember(shot) }
                 } catch ShotError.clipboardEmpty {
-                    Feedback.show("请先复制一张图片", symbol: "photo")
+                    if history.enabled && (!history.entries.isEmpty || history.busy) {
+                        showHistory(at: location, screen: screen)
+                    } else { Feedback.show("请先复制一张图片", symbol: "photo") }
                 } catch { ImageActions.showError(error) }
             }
+        case .history:
+            if let screen = NSScreen.atPointer { showHistory(at: NSEvent.mouseLocation, screen: screen) }
         case .toggle:
             pins.toggle()
         }
@@ -190,20 +245,25 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
         overlay = nil
         Feedback.capturing = false
         guard let edits, action != .cancel else { return }
+        copyingSelection = action == .copy
         capturing = true
         Task {
-            defer { capturing = false }
+            defer { capturing = false; copyingSelection = false; pinAfterCopy = false }
             do {
                 let result = try await Task.detached(priority: .userInitiated) { try edits.render() }.value
                 switch action {
-                case .copy: ImageActions.copy(result)
+                case .copy:
+                    ImageActions.copy(result)
+                    if pinAfterCopy, let screen = NSScreen.atPointer {
+                        pins.add(result, frame: PinGeometry.fitted(result.size, near: NSEvent.mouseLocation, in: screen.visibleFrame))
+                    }
                 case .save: Task { ImageActions.save(result) }
                 case .pin, .edit:
                     let source = edits.source.image
                     let geometry = CaptureGeometry(screen: frame, pixels: CGSize(width: source.width, height: source.height))
                     let position = geometry.pinFrame(edits.visible)
                     if action == .edit { edit(result, sourceFrame: position) }
-                    else { pins.add(result, frame: position) }
+                    else { pins.add(result, frame: position); history.remember(result) }
                 case .cancel: break
                 }
             } catch { ImageActions.showError(error) }
