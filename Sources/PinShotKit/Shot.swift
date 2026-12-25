@@ -200,6 +200,14 @@ enum ImageActions {
         } catch { showError(error) }
     }
 
+    static func copy(_ png: ShotHistory.PNG) {
+        do {
+            try png.copy(to: .general)
+            lastClipboard = (NSPasteboard.general.changeCount, png.id)
+            Feedback.show("已复制到剪贴板")
+        } catch { showError(error) }
+    }
+
     static func paste() async throws -> Shot {
         // A quick copy → pin should not wait for our own provider or decode the same pixels again.
         if let encoding, encoding.change == NSPasteboard.general.changeCount { return encoding.shot }
@@ -211,6 +219,14 @@ enum ImageActions {
     }
 
     static func save(_ shot: Shot) {
+        savePNG(remember: shot) { try shot.png() }
+    }
+
+    static func save(_ png: ShotHistory.PNG) {
+        savePNG { png.data }
+    }
+
+    private static func savePNG(remember shot: Shot? = nil, bytes: @escaping @Sendable () throws -> Data) {
         NSApp.activate()
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
@@ -222,10 +238,10 @@ enum ImageActions {
         panel.title = "保存图片"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         write {
-            let encoding = Task.detached(priority: .userInitiated) { try shot.png() }
+            let encoding = Task.detached(priority: .userInitiated, operation: bytes)
             let data = try await encoding.value
             try await Task.detached(priority: .userInitiated) { try data.write(to: url, options: .atomic) }.value
-            history?.remember(shot, encoding: encoding)
+            if let shot { history?.remember(shot, encoding: encoding) }
             if terminating { await history?.flush() }
             Feedback.show("图片已保存")
         }

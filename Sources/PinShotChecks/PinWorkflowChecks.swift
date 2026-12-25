@@ -2,6 +2,13 @@ import AppKit
 import Carbon.HIToolbox
 import PinShotKit
 
+// Exercise the real responder chain without reading the user's pasteboard.
+private final class TestFieldEditor: NSTextView, NSWindowDelegate {
+    var didPaste = false
+    override func pasteAsPlainText(_ sender: Any?) { didPaste = true }
+    func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? { self }
+}
+
 extension Checks {
     static func swipe() throws {
         var swipe = StatusSwipe()
@@ -48,6 +55,9 @@ extension Checks {
         press(kVK_ANSI_Z, "z", [.command, .shift])
         press(kVK_Escape, "\u{1b}")
         try check(pin.editor == nil && pin.frame == frame && pin.shot.image === shot.image, "取消保留原贴图")
+        guard let menu = pin.contentView?.menu(for: mouse(.rightMouseDown, .zero)),
+              let toggle = menu.item(withTitle: "始终置顶") else { throw CheckFailure("贴图置顶开关") }
+        menu.performActionForItem(at: menu.index(of: toggle))
         press(kVK_ANSI_6, "6")
         guard let cover = pin.editor else { throw CheckFailure("按数字直接进入标注") }
         draw(cover, from: CGPoint(x: 30, y: 60), to: CGPoint(x: 90, y: 90))
@@ -55,14 +65,43 @@ extension Checks {
         try check(pin.toolsView?.window?.isVisible == false, "隐藏时工具不残留")
         pins.toggle()
         try check(pin.toolsView?.window?.isVisible == true, "恢复时继续编辑")
+        try check(pin.level == .normal && pin.toolsView?.window?.level == .normal, "普通贴图的标注栏不会单独置顶")
         press(kVK_Return, "\r")
         await pin.waitForRender()
         let pixel = NSBitmapImageRep(cgImage: pin.shot.image).colorAt(x: 140, y: 200)?.usingColorSpace(.deviceRGB)
         try check(pin.editor == nil && pin.shot.id == shot.id && pixel?.redComponent == 0, "按原像素合成遮挡并保留记录标识")
         try check(pin.frame == frame && abs(pin.alphaValue - 0.7) < 0.01, "完成后保留缩放和透明度")
 
+        let before = pin.shot
+        let separate = EditorWindow(shot: before, originalPin: pin) { result, area in
+            pin.replace(with: result, visible: area)
+        }
+        separate.setFrameOrigin(frame.origin)
+        separate.contentView?.layoutSubtreeIfNeeded()
+        press(kVK_ANSI_3, "3")
+        try check(pin.editor == nil && separate.canvas.tool == .rectangle, "数字键继续在同一编辑窗口标注")
+        let imageFrame = separate.canvas.imageFrame
+        draw(separate.canvas, from: CGPoint(x: imageFrame.midX, y: imageFrame.midY),
+             to: CGPoint(x: imageFrame.midX + 40, y: imageFrame.midY + 20))
+        press(kVK_ANSI_E, "e", .command)
+        try check(pin.editor == nil && separate.canvas.edits.canUndo && separate.canvas.tool == .rectangle,
+                  "再次编辑保留独立窗口的工具和草稿")
+        await withCheckedContinuation { continuation in
+            separate.onClose = { _ in continuation.resume() }
+            _ = separate.performKeyEquivalent(with: key(kVK_ANSI_T, "t", .command))
+        }
+        try check(pin.shot.image !== before.image && pin.shot.id == before.id, "独立窗口更新实际应用到原贴图")
+        try check(pin.level == .normal, "原位标注和独立编辑后仍保留普通窗口层级")
+        press(kVK_ANSI_E, "e", .command)
+        try check(pin.editor != nil, "独立窗口关闭后恢复原位标注")
+        press(kVK_Escape, "\u{1b}")
+
         let textShot = try gradient(size: CGSize(width: 600, height: 400))
         let textPin = pins.add(textShot, frame: frame.offsetBy(dx: -400, dy: 0))
+        let fieldEditor = TestFieldEditor(frame: .zero)
+        fieldEditor.isFieldEditor = true
+        textPin.delegate = fieldEditor
+        defer { textPin.delegate = nil }
         _ = textPin.performKeyEquivalent(with: key(kVK_ANSI_4, "4"))
         guard let textEditor = textPin.editor else { throw CheckFailure("贴图文字工具") }
         try check(textEditor.tool == .text, "贴图内按数字进入文字工具")
@@ -70,8 +109,8 @@ extension Checks {
         guard let input = textEditor.subviews.compactMap({ $0 as? NSTextField }).first else {
             throw CheckFailure("直接在贴图上输入文字")
         }
-        try check(textPin.firstResponder is NSTextView, "贴图文字输入获取键盘焦点")
-        try check(textPin.performKeyEquivalent(with: key(kVK_ANSI_V, "v", .command)) && textEditor.isTyping,
+        try check(textPin.firstResponder === fieldEditor, "贴图文字输入获取键盘焦点")
+        try check(textPin.performKeyEquivalent(with: key(kVK_ANSI_V, "v", .command)) && fieldEditor.didPaste && textEditor.isTyping,
                   "贴图文字焦点优先处理粘贴命令")
         input.stringValue = "原位标注"
         try check(textEditor.control(input, textView: NSTextView(),
@@ -106,16 +145,45 @@ extension Checks {
         let reopened = ShotHistory(directory: folder)
         await reopened.flush()
         try check(history.entries.map(\.id) == reopened.entries.map(\.id), "重启恢复最近十张")
-        var picked: Shot?
-        let shelf = HistoryPanel(history: reopened) { image, _ in picked = image }
+        var outputs: [HistoryPanel.Output] = []
+        let shelf = HistoryPanel(history: reopened) { outputs.append($0) }
         defer { shelf.close() }
         if let view = shelf.contentView { try renderIfRequested(view, name: "history") }
         _ = shelf.handle(key(kVK_RightArrow, "\u{f703}"))
         _ = shelf.handle(key(kVK_DownArrow, "\u{f701}"))
         try check(shelf.selectedIndex == 6, "键盘选择下一行")
+        let selected = reopened.entries[6].id
+        let original = try Data(contentsOf: folder.appending(path: selected.uuidString + ".png"))
+        let copyKey = key(kVK_ANSI_C, "c", .command)
+        try check(!shelf.handle(key(kVK_ANSI_V, "v", .command)) &&
+                  !shelf.handle(key(kVK_ANSI_C, "c", [.shift, .command])), "历史面板不拦截粘贴和其他组合键")
+        try check(shelf.performKeyEquivalent(with: copyKey), "最近贴图响应 ⌘C")
+        _ = shelf.handle(key(kVK_Return, "\r"))
+        await shelf.waitForSelection()
+        guard outputs.count == 1, case .copy(let copied) = outputs.removeFirst() else { throw CheckFailure("复制不置顶") }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        try copied.copy(to: board)
+        try check(copied.id == selected && board.data(forType: .png) == original, "最近贴图直接复制已存 PNG，不重新编码")
+        let pasted = try await Shot.read(from: board)
+        try check(pasted.image.width == 640 && pasted.size == sample.size, "历史复制保留原图像素与显示倍率")
+        try check(shelf.performKeyEquivalent(with: key(kVK_ANSI_S, "s", .command)), "最近贴图响应 ⌘S")
+        await shelf.waitForSelection()
+        guard outputs.count == 1, case .save(let saved) = outputs.removeFirst() else { throw CheckFailure("另存不置顶") }
+        try check(saved.id == selected && saved.data == original && reopened.entries.map(\.id) == history.entries.map(\.id),
+                  "另存使用原始 PNG，记录内容与顺序不变")
+        _ = shelf.handle(copyKey)
+        _ = shelf.handle(key(kVK_Escape, "\u{1b}"))
+        _ = shelf.handle(key(kVK_ANSI_E, "e"))
+        await shelf.waitForSelection()
+        guard outputs.count == 1, case .pin(let editing, edit: true) = outputs.removeFirst() else {
+            throw CheckFailure("Esc 取消读取后只交付 E 标注")
+        }
+        try check(editing.id == selected, "最近贴图 E 使用当前选中项")
         _ = shelf.handle(key(kVK_ANSI_0, "0"))
         await shelf.waitForSelection()
-        try check(picked?.id == inputs[1].id && picked?.image.width == 640 && picked?.size == sample.size,
+        guard case .pin(let picked, edit: false) = outputs.first else { throw CheckFailure("数字选择普通贴图") }
+        try check(picked.id == inputs[1].id && picked.image.width == 640 && picked.size == sample.size,
                   "0 键取出第十张原图及倍率")
         let id = inputs[1].id
         let updated = try self.sample()
@@ -124,16 +192,29 @@ extension Checks {
         let restored = try await reopened.image(id)
         try check(restored.image.width == 1200 && reopened.entries.first?.id == id && reopened.entries.count == 10,
                   "更新标注替换原记录并置顶")
-        reopened.remove(id)
+        try check(shelf.selectedIndex == 0, "记录重排时跟随选中图片")
+        _ = shelf.handle(key(kVK_Delete, "\u{7f}"))
         await reopened.flush()
         try check(reopened.entries.count == 9 && !FileManager.default.fileExists(atPath: folder.appending(path: id.uuidString + ".png").path),
                   "删除单条并清理文件")
+        _ = shelf.handle(key(kVK_Delete, "\u{7f}", repeatKey: true))
+        await reopened.flush()
+        try check(reopened.entries.count == 9 && shelf.selectedIndex == 0, "按住删除键不连续删除记录")
+        for _ in 0..<4 { _ = shelf.handle(key(kVK_RightArrow, "\u{f703}")) }
+        _ = shelf.handle(key(kVK_DownArrow, "\u{f701}"))
+        try check(shelf.selectedIndex == 8, "向下移动到未填满的末行")
+        _ = shelf.handle(key(kVK_ForwardDelete, "\u{f728}"))
+        await reopened.flush()
+        try check(shelf.selectedIndex == 7 && reopened.entries.count == 8, "删除末条后选中前一张")
+        outputs.removeAll()
         reopened.remember(sample)
+        _ = shelf.handle(copyKey)
         reopened.setEnabled(false)
         reopened.remember(updated)
+        await shelf.waitForSelection()
         await reopened.flush()
-        try check(try reopened.entries.isEmpty && FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty,
-                  "关闭时清空，排队写入不会复活")
+        try check(try outputs.isEmpty && reopened.entries.isEmpty && FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty,
+                  "关闭时清空，取消排队的复制和写入")
 
         let suite = "PinShotChecks.history.\(UUID())"
         guard let defaults = UserDefaults(suiteName: suite) else { throw CheckFailure("历史设置域") }
@@ -163,11 +244,20 @@ extension Checks {
         let hidden = NSBitmapImageRep(cgImage: maskedBack.image).colorAt(x: 200, y: 200)?.usingColorSpace(.deviceRGB)
         try check(reloaded.entries.count == 1 && hidden?.redComponent == 0 && hidden?.blueComponent == 0,
                   "历史保存最终遮挡像素")
+        let maskedPNG = try await reloaded.png(masked.id)
+        try maskedPNG.copy(to: board)
+        let flattened = try await Shot.read(from: board)
+        let pixel = NSBitmapImageRep(cgImage: flattened.image).colorAt(x: 200, y: 200)?.usingColorSpace(.deviceRGB)
+        try check(pixel?.redComponent == 0 && pixel?.greenComponent == 0 && pixel?.blueComponent == 0 &&
+                  pixel?.alphaComponent == 1, "从记录直接复制的 PNG 已合入不透明遮挡")
         let maskedFile = gatedFolder.appending(path: masked.id.uuidString + ".png")
         let mode = (try FileManager.default.attributesOfItem(atPath: maskedFile.path)[.posixPermissions] as? Int) ?? 0
         let folderMode = (try FileManager.default.attributesOfItem(atPath: gatedFolder.path)[.posixPermissions] as? Int) ?? 0
         let excluded = try gatedFolder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
         try check(mode == 0o600 && folderMode == 0o700 && excluded == true, "历史目录与文件仅当前用户可读并排除备份")
+        try Data("broken".utf8).write(to: maskedFile)
+        let corrupted = try? await reloaded.png(masked.id)
+        try check(corrupted == nil, "历史文件损坏后不交付无效的复制或另存数据")
 
         let cleanup = FileManager.default.temporaryDirectory.appending(path: "PinShotCleanup-\(UUID())")
         defer { try? FileManager.default.removeItem(at: cleanup) }

@@ -117,6 +117,38 @@ extension Checks {
         try check(canvas.edits.visible.size == shot.size, "编辑器 ⌘Z")
         _ = window.performKeyEquivalent(with: key(kVK_ANSI_Z, "Z", [.command, .shift]))
         try check(canvas.edits.visible.width == 576, "编辑器 ⇧⌘Z")
+        let large = try gradient(size: CGSize(width: 1440, height: 900))
+        let largeWindow = EditorWindow(shot: large) { _, _ in }
+        largeWindow.setFrameOrigin(CGPoint(x: -90000, y: -90000))
+        largeWindow.contentView?.layoutSubtreeIfNeeded()
+        let largeCanvas = largeWindow.canvas
+        let largeFrame = largeCanvas.imageFrame
+        let largeBounds = largeCanvas.bounds
+        try check(largeFrame.width <= largeBounds.width - 40 && largeFrame.height <= largeBounds.height - 40 &&
+                  abs(largeFrame.midX - largeBounds.midX) < 1 &&
+                  abs(largeFrame.width / largeFrame.height - 1.6) < 0.01,
+                  "独立编辑器大图完整适应窗口")
+        largeCanvas.select(.crop)
+        func largeEvent(_ type: NSEvent.EventType, _ fx: CGFloat, _ fy: CGFloat) -> NSEvent {
+            let local = CGPoint(x: largeFrame.minX + fx * largeFrame.width, y: largeFrame.minY + fy * largeFrame.height)
+            return mouse(type, largeCanvas.convert(local, to: nil))
+        }
+        largeCanvas.mouseDown(with: largeEvent(.leftMouseDown, 0.1, 0.1))
+        largeCanvas.mouseDragged(with: largeEvent(.leftMouseDragged, 0.9, 0.9))
+        largeCanvas.mouseUp(with: largeEvent(.leftMouseUp, 0.9, 0.9))
+        try check(largeCanvas.edits.visible.size == CGSize(width: 1152, height: 720), "缩放显示时大图裁剪仍对应原始坐标")
+        largeCanvas.select(.text)
+        let center = CGPoint(x: largeCanvas.imageFrame.midX, y: largeCanvas.imageFrame.midY)
+        largeCanvas.mouseDown(with: mouse(.leftMouseDown, largeCanvas.convert(center, to: nil)))
+        guard let draft = largeCanvas.subviews.compactMap({ $0 as? NSTextField }).first else {
+            throw CheckFailure("裁剪后输入文字")
+        }
+        largeWindow.setContentSize(CGSize(width: 680, height: 450))
+        largeWindow.contentView?.layoutSubtreeIfNeeded()
+        try check(largeCanvas.isTyping && abs(draft.frame.minX - largeCanvas.imageFrame.midX) < 1 &&
+                  abs(draft.frame.minY - largeCanvas.imageFrame.midY) < 1, "窗口缩放时文字输入框跟随原图位置")
+        largeWindow.close()
+
         window.cancelOperation(nil)
         try check(commits == 0, "取消不提交原图")
         let commit = EditorWindow(shot: shot) { _, _ in commits += 1 }

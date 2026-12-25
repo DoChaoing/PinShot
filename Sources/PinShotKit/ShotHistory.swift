@@ -1,6 +1,7 @@
 import AppKit
 import ImageIO
 import Combine
+import UniformTypeIdentifiers
 
 /// Only thumbnails stay resident. Decode a full PNG when the user selects it.
 @MainActor
@@ -11,6 +12,17 @@ package final class ShotHistory: ObservableObject {
         let width: Int
         let height: Int
         let thumbnail: CGImage
+    }
+
+    // Only loaded for an explicit copy or save. Reuse the final, flattened PNG.
+    package struct PNG: Sendable {
+        package let id: UUID
+        package let data: Data
+
+        @MainActor package func copy(to board: NSPasteboard) throws {
+            board.prepareForNewContents(with: .currentHostOnly)
+            guard board.setData(data, forType: .png) else { throw ShotError.clipboardWrite }
+        }
     }
 
     @Published package private(set) var entries: [Entry] = []
@@ -83,14 +95,29 @@ package final class ShotHistory: ObservableObject {
     }
 
     package func image(_ id: UUID) async throws -> Shot {
+        try await read(id) { try Shot.decode($0).identified(by: id) }
+    }
+
+    package func png(_ id: UUID) async throws -> PNG {
+        try await read(id) { bytes in
+            guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+                  CGImageSourceGetType(source) as String? == UTType.png.identifier,
+                  CGImageSourceGetStatus(source) == .statusComplete else { throw ShotError.invalidImage }
+            return PNG(id: id, data: bytes)
+        }
+    }
+
+    private func read<T: Sendable>(_ id: UUID, transform: @escaping @Sendable (Data) throws -> T) async throws -> T {
         await flush()
-        guard enabled, entries.contains(where: { $0.id == id }) else { throw CancellationError() }
+        try Task.checkCancellation()
+        guard enabled, let entry = entries.first(where: { $0.id == id }) else { throw CancellationError() }
         let url = directory.appending(path: id.uuidString + ".png")
-        let shot = try await Task.detached(priority: .userInitiated) {
-            try Shot.decode(Data(contentsOf: url)).identified(by: id)
+        let result = try await Task.detached(priority: .userInitiated) {
+            try transform(Data(contentsOf: url))
         }.value
-        guard enabled, entries.contains(where: { $0.id == id }) else { throw CancellationError() }
-        return shot
+        try Task.checkCancellation()
+        guard enabled, entries.contains(where: { $0.id == id && $0.date == entry.date }) else { throw CancellationError() }
+        return result
     }
 
     package func flush() async {

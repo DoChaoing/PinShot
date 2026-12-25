@@ -51,6 +51,8 @@ extension Checks {
         }
         try check(panel.firstResponder is NSTextView, "文字输入获取键盘焦点")
         try check(!panel.performKeyEquivalent(with: key(kVK_ANSI_1, "1")) && editor.tool == .text, "文字输入不触发工具")
+        try check(panel.performKeyEquivalent(with: key(kVK_ANSI_A, "a", .command)) && editor.isTyping &&
+                  editor.edits.visible == CGRect(x: 90, y: 62, width: 730, height: 348), "文字输入时 ⌘A 只全选文字")
         input.stringValue = "落日余晖"
         try click("矩形")
         try click("橙色")
@@ -96,6 +98,7 @@ extension Checks {
         let covered = NSBitmapImageRep(cgImage: pin.image).colorAt(x: 160, y: 210)!.usingColorSpace(.deviceRGB)!
         try check(covered.redComponent == 0 && covered.alphaComponent == 1 && pin.size == crop.size, "贴图导出裁剪和遮挡")
         try inlineOutputs()
+        try constrainedDrawing()
         for width: CGFloat in [370, 600, 930] {
             let size = CGSize(width: width, height: 400)
             let small = try gradient(size: size)
@@ -112,6 +115,35 @@ extension Checks {
             _ = host.performKeyEquivalent(with: key(kVK_Tab, "\t"))
             try check(main.isHidden && colors.isHidden, "Tab 为贴边标注让出位置")
         }
+    }
+
+    private static func constrainedDrawing() throws {
+        let source = try sample()
+        let frame = CGRect(origin: CGPoint(x: -90000, y: -90000), size: source.size)
+        let panel = CapturePanel(shot: source, frame: frame) { _, _ in }
+        defer { panel.close() }
+        let view = panel.canvas
+        func drag(_ x: CGFloat, _ y: CGFloat, _ endX: CGFloat, _ endY: CGFloat) {
+            view.mouseDown(with: mouse(.leftMouseDown, view.convert(CGPoint(x: x, y: y), to: nil)))
+            let end = view.convert(CGPoint(x: endX, y: endY), to: nil)
+            view.mouseDragged(with: mouse(.leftMouseDragged, end, flags: .shift))
+            view.mouseUp(with: mouse(.leftMouseUp, end, flags: .shift))
+        }
+        drag(10, 20, 580, 390)
+        _ = panel.performKeyEquivalent(with: key(kVK_ANSI_2, "2"))
+        drag(60, 240, 180, 256)
+        drag(300, 340, 240, 390)
+        _ = panel.performKeyEquivalent(with: key(kVK_ANSI_3, "3"))
+        drag(500, 310, 440, 290)
+        guard let editor = view.subviews.compactMap({ $0 as? EditorCanvas }).first else { throw CheckFailure("标注画布") }
+        let image = NSBitmapImageRep(cgImage: try editor.edits.render().image)
+        func red(_ x: Int, _ y: Int) -> Bool {
+            let pixel = image.colorAt(x: (x - 10) * 2, y: (y - 20) * 2)?.usingColorSpace(.deviceRGB)
+            return (pixel?.redComponent ?? 0) > 0.9
+        }
+        try check(red(120, 240) && !red(120, 248), "按住 Shift 画水平箭头")
+        try check(red(274, 366) && !red(274, 362), "斜箭头贴近选区边界仍保持 45°")
+        try check(red(470, 250) && !red(470, 290), "反向绘制正方形")
     }
 
     private static func inlineOutputs() throws {

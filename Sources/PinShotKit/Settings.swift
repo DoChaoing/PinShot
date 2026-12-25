@@ -98,10 +98,11 @@ private struct SettingsView: View {
     let login: LoginItem
     @ObservedObject var history: ShotHistory
     @AppStorage("swipeToCapture") private var swipe = true
+    @AppStorage(PinCollection.alwaysOnTopKey) private var alwaysOnTop = true
     @StateObject private var page: SettingsPage
     @Environment(\.colorScheme) private var appearance
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.0" }
+    private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.0" }
 
     init(keys: HotKeys, login: LoginItem, history: ShotHistory, preferences: Bool = false) {
         _keys = ObservedObject(wrappedValue: keys)
@@ -125,7 +126,7 @@ private struct SettingsView: View {
                             .foregroundStyle(.blue).padding(.horizontal, 7).padding(.vertical, 3)
                             .background(.blue.opacity(0.1), in: Capsule())
                     }
-                    Text("截图  ·  标注  ·  置顶贴图").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                    Text("截图  ·  标注  ·  贴图").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button {
@@ -209,28 +210,29 @@ private struct SettingsView: View {
 
             HStack(alignment: .top, spacing: 12) {
                 guide("截图标注", symbol: "pencil.tip", tint: .blue,
-                      [("切换工具", "1 – 7"), ("调整选区", "V"), ("显隐工具栏", "Tab"),
+                      [("全选屏幕", "⌘A"), ("切换工具", "1 – 7"), ("调整选区", "V"), ("显隐工具栏", "Tab"),
                        ("撤销 / 重做", "⌘Z / ⇧⌘Z"), ("复制 / 贴图", "回车 / 空格")])
                 guide("操作贴图", symbol: "pin.fill", tint: .teal,
-                      [("缩放", "滚动或捏合"), ("不透明度", "⌥ + 滚动"),
+                      [("始终置顶", "右键切换"), ("缩放", "滚动或捏合"), ("不透明度", "⌥ + 滚动"),
                        ("原位标注", "悬停 / ⌘E"), ("完成 / 取消", "回车 / Esc"), ("关闭贴图", "双击")])
             }
     }
 
     @ViewBuilder private var preferences: some View {
-        heading("通用", symbol: "slider.horizontal.3", tint: .blue)
         card {
             VStack(spacing: 0) {
                 LoginItemRow(login: login, endRecording: keys.cancelRecording)
+                Divider().padding(.leading, 60)
+                option("新贴图默认置顶", detail: "关闭后新贴图可被其他窗口遮挡，右键贴图可单独切换", icon: "pin.fill",
+                       tint: .orange, binding: $alwaysOnTop)
                 Divider().padding(.leading, 60)
                 option("双指下滑截图", detail: "将指针放在菜单栏图钉上，双指向下滑动", icon: "hand.draw.fill",
                        tint: .blue, binding: $swipe)
             }
         }
-        heading("最近贴图", symbol: "clock.arrow.circlepath", tint: .teal)
         card {
             VStack(spacing: 0) {
-                option("保留最近 10 张", detail: "截图或贴图完成后保存到本机，重启后仍可选择", icon: "photo.stack.fill",
+                option("保留最近 10 张贴图", detail: "截图或贴图完成后保存到本机，重启后仍可选择", icon: "photo.stack.fill",
                        tint: .teal, binding: Binding(get: { history.enabled }, set: { value in
                     if value || confirmClear(disabling: true) { history.setEnabled(value) }
                 }))
@@ -241,8 +243,11 @@ private struct SettingsView: View {
                     Button("清空记录…") { if confirmClear(disabling: false) { history.clear() } }
                         .disabled(history.entries.isEmpty && !history.busy)
                 }
-                .padding(.leading, 60).padding(.trailing, 17).frame(height: 48)
-                if let failure = history.failure { Text(failure).font(.caption).foregroundStyle(.orange).padding(8) }
+                .padding(.leading, 60).padding(.trailing, 17).frame(height: 44)
+                if let failure = history.failure {
+                    Text(failure).font(.caption).foregroundStyle(.orange).lineLimit(1).help(failure)
+                        .padding(.horizontal, 17).padding(.bottom, 6)
+                }
             }
         }
         guide("触控板操作", symbol: "hand.tap", tint: .indigo,
@@ -261,7 +266,7 @@ private struct SettingsView: View {
             Spacer()
             Toggle(title, isOn: binding).labelsHidden().toggleStyle(.switch)
         }
-        .padding(.horizontal, 17).frame(height: 62)
+        .padding(.horizontal, 17).frame(height: 56)
     }
 
     private func confirmClear(disabling: Bool) -> Bool {

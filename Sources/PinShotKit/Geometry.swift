@@ -67,12 +67,22 @@ package struct Selection {
             CGPoint(x: rect.midX + CGFloat(axes.x) * rect.width / 2,
                     y: rect.midY + CGFloat(axes.y) * rect.height / 2)
         }
+
+        // In move mode the whole edge is draggable. Leave the edges free for
+        // drawing when a tool is selected, except for the visible handles.
+        func hitRect(in rect: CGRect, alongEdges: Bool) -> CGRect {
+            let p = point(in: rect)
+            let dx = min(6, rect.width / 5), dy = min(6, rect.height / 5)
+            let w = alongEdges && axes.x == 0 ? rect.width - 2 * dx : 2 * dx
+            let h = alongEdges && axes.y == 0 ? rect.height - 2 * dy : 2 * dy
+            return CGRect(x: p.x - w / 2, y: p.y - h / 2, width: w, height: h)
+        }
     }
 
     private enum Drag {
-        case draw(CGPoint)
+        case draw(CGPoint, CGRect?)
         case move(CGPoint, CGRect)
-        case resize(Handle, CGRect)
+        case resize(Handle, CGPoint, CGRect)
     }
 
     private let bounds: CGRect
@@ -89,34 +99,41 @@ package struct Selection {
         rect = area.intersection(bounds)
     }
 
-    func handle(at point: CGPoint) -> Handle? {
-        guard let rect else { return nil }
-        return Handle.allCases.first {
-            let center = $0.point(in: rect)
-            return abs(center.x - point.x) <= min(6, rect.width / 5)
-                && abs(center.y - point.y) <= min(6, rect.height / 5)
-        }
+    var hasHandles: Bool {
+        guard let rect else { return false }
+        return !isDragging && rect.width >= 16 && rect.height >= 16
+    }
+
+    func handle(at point: CGPoint, alongEdges: Bool) -> Handle? {
+        guard let rect, hasHandles else { return nil }
+        return Handle.allCases.first { $0.hitRect(in: rect, alongEdges: alongEdges).contains(point) }
     }
 
     package mutating func begin(_ point: CGPoint) {
-        if let rect, let handle = handle(at: point) {
-            drag = .resize(handle, rect)
+        begin(point, handle: handle(at: point, alongEdges: true))
+    }
+
+    mutating func begin(_ point: CGPoint, handle: Handle?) {
+        if let rect, let handle {
+            drag = .resize(handle, point, rect)
         } else if let rect, rect.contains(point) {
             drag = .move(point, rect)
         } else {
+            drag = .draw(point.clamped(to: bounds), rect)
             rect = nil
-            drag = .draw(point.clamped(to: bounds))
         }
     }
 
     package mutating func update(_ point: CGPoint) {
         let p = point.clamped(to: bounds)
         switch drag {
-        case .draw(let start):
+        case .draw(let start, _):
             rect = CGRect(x: start.x, y: start.y, width: p.x - start.x, height: p.y - start.y).standardized
         case .move(let start, let original):
             rect = original.offsetBy(dx: p.x - start.x, dy: p.y - start.y).contained(in: bounds)
-        case .resize(let handle, let original):
+        case .resize(let handle, let start, let original):
+            let edge = handle.point(in: original)
+            let p = CGPoint(x: edge.x + point.x - start.x, y: edge.y + point.y - start.y).clamped(to: bounds)
             let x1 = handle.axes.x < 0 ? p.x : original.minX
             let y1 = handle.axes.y < 0 ? p.y : original.minY
             let x2 = handle.axes.x > 0 ? p.x : original.maxX
@@ -129,8 +146,18 @@ package struct Selection {
 
     package mutating func end(_ point: CGPoint) {
         update(point)
+        if let rect, rect.width < 2 || rect.height < 2 { _ = cancelDrag() }
         drag = nil
-        if let rect, rect.width < 2 || rect.height < 2 { self.rect = nil }
+    }
+
+    mutating func cancelDrag() -> Bool {
+        guard let drag else { return false }
+        switch drag {
+        case .draw(_, let previous): rect = previous
+        case .move(_, let original), .resize(_, _, let original): rect = original
+        }
+        self.drag = nil
+        return true
     }
 
     mutating func nudge(dx: CGFloat, dy: CGFloat) {

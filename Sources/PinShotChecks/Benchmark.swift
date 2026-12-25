@@ -75,6 +75,34 @@ extension Checks {
             guard try await copy.value else { throw CheckFailure("复制基准测试") }
         }
         report("复制提交（不含后台编码）", samples: startup)
+        try await historyCopy(shot, to: board)
+    }
+
+    // Compare time until PNG bytes are ready on the same private pasteboard.
+    // Both paths read the same file, without creating a pin or recording it again.
+    private static func historyCopy(_ shot: Shot, to board: NSPasteboard) async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "PinShotBenchmark-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let history = ShotHistory(directory: folder)
+        history.remember(shot)
+        await history.flush()
+        var encoded: [Double] = [], direct: [Double] = []
+        for index in -2..<8 {
+            let start = CACurrentMediaTime()
+            let image = try await history.image(shot.id)
+            let copy = try image.copy(to: board)
+            guard try await copy.value else { throw CheckFailure("历史图片重新编码") }
+            let middle = CACurrentMediaTime()
+            let png = try await history.png(shot.id)
+            try png.copy(to: board)
+            let end = CACurrentMediaTime()
+            if index >= 0 {
+                encoded.append((middle - start) * 1000)
+                direct.append((end - middle) * 1000)
+            }
+        }
+        report("历史复制（解码后重新编码）", samples: encoded)
+        report("历史复制（直接使用 PNG）", samples: direct)
     }
 
     static func measure(_ name: String, count: Int = 80, _ action: (Int) throws -> Void) rethrows {

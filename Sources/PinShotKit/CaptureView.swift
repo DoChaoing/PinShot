@@ -55,6 +55,18 @@ package final class CaptureView: NSView {
 
     required init?(coder: NSCoder) { nil }
 
+    private func prepareEditor(in rect: CGRect) {
+        guard editor == nil else { return }
+        let canvas = EditorCanvas(shot, selection: rect)
+        canvas.onChange = { [weak self] in
+            guard let self, let area = self.editor?.edits.visible else { return }
+            self.selection.replace(area)
+            self.refresh()
+        }
+        editor = canvas
+        addSubview(canvas, positioned: .below, relativeTo: toolbar)
+    }
+
     private func perform(_ command: CaptureControl) {
         guard let rect = selection.rect, !selection.isDragging, onAction != nil else { return }
         if case .finish(let action) = command { finish(action); return }
@@ -63,16 +75,7 @@ package final class CaptureView: NSView {
         switch command {
         case .move: tool = nil
         case .tool(let value):
-            if editor == nil {
-                let canvas = EditorCanvas(shot, selection: rect)
-                canvas.onChange = { [weak self] in
-                    guard let self, let area = self.editor?.edits.visible else { return }
-                    self.selection.replace(area)
-                    self.refresh()
-                }
-                editor = canvas
-                addSubview(canvas, positioned: .below, relativeTo: toolbar)
-            }
+            prepareEditor(in: rect)
             tool = value
             editor?.select(value)
         case .ink(let ink): editor?.color = ink
@@ -85,6 +88,7 @@ package final class CaptureView: NSView {
 
     func escape() {
         if editor?.cancelCurrentInput() == true { return }
+        if selection.cancelDrag() { refresh(); return }
         finish(.cancel)
     }
 
@@ -122,7 +126,7 @@ package final class CaptureView: NSView {
         let completed = !selection.isDragging && !rect.isEmpty
         border.isHidden = rect.isEmpty
         border.frame = rect.insetBy(dx: -1.5, dy: -1.5)
-        let handles = completed && !controlsHidden && rect.width >= 16 && rect.height >= 16
+        let handles = selection.hasHandles && !controlsHidden
         for (dot, handle) in zip(dots, Selection.Handle.allCases) {
             dot.isHidden = !handles
             if handles {
@@ -135,7 +139,7 @@ package final class CaptureView: NSView {
             let y = rect.minY >= 46 ? rect.minY - 40 : rect.minY + 10
             positionBadge(x: rect.minX, y: y)
         } else {
-            badge.set("拖动框选   ·   Esc 取消", symbol: "viewfinder")
+            badge.set("拖动框选   ·   ⌘A 全屏   ·   Esc 取消", symbol: "viewfinder")
             positionBadge(x: bounds.midX - badge.frame.width / 2, y: 52)
         }
         let show = completed && !controlsHidden
@@ -194,11 +198,9 @@ package final class CaptureView: NSView {
         addCursorRect(bounds, cursor: .crosshair)
         if let rect = selection.rect {
             addCursorRect(rect, cursor: tool == nil ? .openHand : tool == .text ? .iBeam : .crosshair)
-            for handle in Selection.Handle.allCases where !controlsHidden {
-                let p = handle.point(in: rect)
-                let hit = CGRect(x: p.x - 6, y: p.y - 6, width: 12, height: 12)
-                addCursorRect(hit, cursor: handle.axes.x == 0 ? .resizeUpDown :
-                              handle.axes.y == 0 ? .resizeLeftRight : .crosshair)
+            for handle in Selection.Handle.allCases where !controlsHidden && selection.hasHandles {
+                let hit = handle.hitRect(in: rect, alongEdges: tool == nil)
+                addCursorRect(hit, cursor: handle.cursor)
             }
         }
         if controlsAttached, !toolbar.isHidden { addCursorRect(toolbar.frame, cursor: .arrow) }
@@ -208,7 +210,8 @@ package final class CaptureView: NSView {
     package override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         editor?.finishText()
-        if tool != nil, let editor, controlsHidden || selection.handle(at: point) == nil {
+        let handle = controlsHidden ? nil : selection.handle(at: point, alongEdges: tool == nil)
+        if tool != nil, let editor, handle == nil {
             if selection.rect?.contains(point) == true { editor.mouseDown(with: event) }
             return
         }
@@ -216,7 +219,7 @@ package final class CaptureView: NSView {
             finish(.copy)
             return
         }
-        selection.begin(point)
+        selection.begin(point, handle: handle)
         refresh()
     }
 
@@ -246,6 +249,18 @@ package final class CaptureView: NSView {
         let code = Int(event.keyCode)
         if editor?.isTyping == true, !flags.contains(.command) { return false }
         let key = event.charactersIgnoringModifiers?.lowercased()
+        if flags == .command, key == "a" {
+            guard editor?.isTyping != true, !selection.isDragging, editor?.isDrawing != true else { return false }
+            if let rect = selection.rect {
+                guard rect != bounds else { return true }
+                prepareEditor(in: rect)
+                editor?.reframe(bounds)
+            } else {
+                selection.replace(bounds)
+                refresh()
+            }
+            return true
+        }
         if flags == .command || flags == [.shift, .command], key == "z" {
             perform(flags.contains(.shift) ? .redo : .undo)
             return true
@@ -260,7 +275,7 @@ package final class CaptureView: NSView {
             if code == kVK_Tab { controlsHidden.toggle(); refresh(); return true }
         }
         switch code {
-        case kVK_Escape: escape()
+        case kVK_Escape: if !event.isARepeat { escape() }
         case kVK_Return, kVK_ANSI_KeypadEnter: finish(.copy)
         case kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow:
             guard !selection.isDragging, editor?.isDrawing != true, flags.isEmpty || flags == .shift else { return false }
@@ -281,5 +296,16 @@ package final class CaptureView: NSView {
             }
         }
         return true
+    }
+}
+
+private extension Selection.Handle {
+    @MainActor var cursor: NSCursor {
+        if axes.x == 0 { return .resizeUpDown }
+        if axes.y == 0 { return .resizeLeftRight }
+        if #available(macOS 15, *) {
+            return .frameResize(position: axes.x == axes.y ? .topLeft : .topRight, directions: .all)
+        }
+        return .crosshair
     }
 }

@@ -47,10 +47,12 @@ xcrun stapler validate "$app"
 
 ```sh
 ./Scripts/build.sh --versioned --ad-hoc
-./Scripts/package-brew.sh --ad-hoc --migrate-from-0.4.0  # 仅首次从 0.4.0 切换
+./Scripts/package-brew.sh --ad-hoc
+version="$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)"
+./Scripts/verify-release.sh "dist/$version/PinShot-$version-arm64.zip" --ad-hoc
 ```
 
-临时签名发布仍使用正式应用标识 `local.pinshot.mac`，保留版本顺序、`0.4.0` 归档校验、最终 ZIP 应用标识与 `arm64` 架构检查，但不做 Apple 公证，也不要求 Developer ID。每次构建的签名指纹都会变化，升级后通常需要重新授权录屏；发布说明必须提示用户。后续临时签名版本去掉 `--migrate-from-0.4.0`。未加 `--ad-hoc` 时，临时签名包仍会被拒绝。
+临时签名发布仍使用正式应用标识 `local.pinshot.mac`，校验版本顺序、上一公开版归档的 SHA-256 和签名、最终 ZIP 应用标识与 `arm64` 架构，不做 Apple 公证，也不要求 Developer ID。发布说明必须提示用户：临时签名指纹随构建变化，升级后可能需要重新授权录屏。`--migrate-from-0.4.0` 仅用于上一公开版为 0.4.0 时的首次迁移。未加 `--ad-hoc` 时，临时签名包仍会被拒绝。
 
 ## 实机验证
 

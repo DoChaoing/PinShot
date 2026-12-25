@@ -150,6 +150,9 @@ private final class CaptureButton: NSButton {
         target = self
         setAccessibilityLabel(info.title)
         toolTip = info.key.isEmpty ? info.title : "\(info.title)  \(info.key)"
+        if case .tool(let tool) = command, let hint = tool.shiftHint {
+            toolTip = "\(info.title)  \(info.key) · \(hint)"
+        }
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .inVisibleRect, .activeAlways],
                                        owner: self, userInfo: nil))
     }

@@ -42,9 +42,23 @@ package final class EditorCanvas: NSView, ObservableObject, NSTextFieldDelegate 
     package var imageFrame: CGRect {
         if inline || pin { return bounds }
         let rect = edits.visible
-        let zoom = min(3, max(1, bounds.width - 48) / rect.width, max(1, bounds.height - 48) / rect.height)
+        guard rect.width > 0, rect.height > 0 else { return bounds }
+        // Fit large screenshots inside the window; only small images are enlarged, up to 3×.
+        let availableWidth = max(1, bounds.width - 48)
+        let availableHeight = max(1, bounds.height - 48)
+        let zoom = min(3, availableWidth / rect.width, availableHeight / rect.height)
         let w = rect.width * zoom, h = rect.height * zoom
         return CGRect(x: ((bounds.width - w) / 2).rounded(), y: ((bounds.height - h) / 2).rounded(), width: w, height: h)
+    }
+
+    package override func setFrameSize(_ newSize: NSSize) {
+        let changed = newSize != frame.size
+        super.setFrameSize(newSize)
+        guard changed, !inline, !pin else { return }
+        if let input { positionInput(input, in: self) }
+        if isDrawing { showDraft() }
+        needsDisplay = true
+        window?.invalidateCursorRects(for: self)
     }
 
     package override func draw(_ dirtyRect: NSRect) {
@@ -124,10 +138,30 @@ package final class EditorCanvas: NSView, ObservableObject, NSTextFieldDelegate 
 
     package override func mouseDragged(with event: NSEvent) {
         guard let first = points.first else { return }
-        let point = imagePoint(convert(event.locationInWindow, from: nil))
+        var point = imagePoint(convert(event.locationInWindow, from: nil))
+        if event.modifierFlags.contains(.shift), tool == .arrow || tool == .rectangle {
+            point = constrainedEndpoint(from: first, to: point)
+        }
         guard point != points.last else { return }
         if tool == .pen { points.append(point) } else { points = [first, point] }
         showDraft()
+    }
+
+    private func constrainedEndpoint(from start: CGPoint, to point: CGPoint) -> CGPoint {
+        let dx = abs(point.x - start.x), dy = abs(point.y - start.y)
+        if tool == .arrow {
+            // Halfway between a horizontal/vertical line and a diagonal.
+            let slope = tan(CGFloat.pi / 8)
+            if dy <= dx * slope { return CGPoint(x: point.x, y: start.y) }
+            if dx <= dy * slope { return CGPoint(x: start.x, y: point.y) }
+        }
+        // Clip both axes together so the angle or square survives at the image edge.
+        let area = edits.visible
+        let left = point.x < start.x, up = point.y < start.y
+        let length = min(tool == .arrow ? (dx + dy) / 2 : max(dx, dy),
+                         left ? start.x - area.minX : area.maxX - start.x,
+                         up ? start.y - area.minY : area.maxY - start.y)
+        return CGPoint(x: start.x + (left ? -length : length), y: start.y + (up ? -length : length))
     }
 
     package override func mouseUp(with event: NSEvent) {
@@ -172,13 +206,20 @@ package final class EditorCanvas: NSView, ObservableObject, NSTextFieldDelegate 
         field.usesSingleLineMode = true
         field.delegate = self
         let host = inline ? (superview ?? self) : self
-        let width = min(340, max(30, host.bounds.width - 16), max(180, imageFrame.maxX - position.x))
-        field.frame = CGRect(origin: convert(position, to: host), size: CGSize(width: width, height: 28))
-            .contained(in: host.bounds.insetBy(dx: 8, dy: 8))
         textOrigin = imagePoint(position)
+        positionInput(field, in: host)
         input = field
         host.addSubview(field)
         window?.makeFirstResponder(field)
+    }
+
+    private func positionInput(_ field: NSTextField, in host: NSView) {
+        let frame = imageFrame, area = edits.visible
+        let point = CGPoint(x: frame.minX + (textOrigin.x - area.minX) * frame.width / area.width,
+                            y: frame.minY + (textOrigin.y - area.minY) * frame.height / area.height)
+        let width = min(340, max(30, host.bounds.width - 16), max(180, frame.maxX - point.x))
+        field.frame = CGRect(origin: convert(point, to: host), size: CGSize(width: width, height: 28))
+            .contained(in: host.bounds.insetBy(dx: 8, dy: 8))
     }
 
     func finishText(discard: Bool = false) {

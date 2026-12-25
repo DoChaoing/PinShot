@@ -9,6 +9,14 @@ package enum EditTool: String, CaseIterable, Sendable {
 
     var shortcut: String { "\(Self.allCases.firstIndex(of: self)! + 1)" }
 
+    var shiftHint: String? {
+        switch self {
+        case .arrow: "⇧ 拖动：水平、垂直或 45°"
+        case .rectangle: "⇧ 拖动：正方形"
+        default: nil
+        }
+    }
+
     static func matching(_ key: String?) -> EditTool? {
         guard let key, let digit = Int(key), (1...allCases.count).contains(digit) else { return nil }
         return allCases[digit - 1]

@@ -4,15 +4,15 @@ import PinShotKit
 
 extension Checks {
     // Events go directly to our own offscreen views. Never post a system event.
-    static func mouse(_ type: NSEvent.EventType, _ point: CGPoint, clicks: Int = 1) -> NSEvent {
-        NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+    static func mouse(_ type: NSEvent.EventType, _ point: CGPoint, clicks: Int = 1, flags: NSEvent.ModifierFlags = []) -> NSEvent {
+        NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags, timestamp: 0,
                            windowNumber: 0, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
     }
 
-    static func key(_ code: Int, _ text: String, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+    static func key(_ code: Int, _ text: String, _ flags: NSEvent.ModifierFlags = [], repeatKey: Bool = false) -> NSEvent {
         NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
                          windowNumber: 0, context: nil, characters: text, charactersIgnoringModifiers: text,
-                         isARepeat: false, keyCode: UInt16(code))!
+                         isARepeat: repeatKey, keyCode: UInt16(code))!
     }
 
     static func overlay() throws {
@@ -67,6 +67,34 @@ extension Checks {
             _ = button.sendAction(button.action, to: button.target)
             try check(result == action, "点击工具栏 \(action)")
         }
+        try adjustSelection(shot: shot, frame: frame)
+    }
+
+    private static func adjustSelection(shot: Shot, frame: CGRect) throws {
+        let selectAll = key(kVK_ANSI_A, "a", .command)
+        var results: [CGRect?] = []
+        let panel = CapturePanel(shot: shot, frame: frame) { _, edits in results.append(edits?.visible) }
+        defer { panel.close() }
+        let view = panel.canvas
+        view.mouseDown(with: mouse(.leftMouseDown, CGPoint(x: 40, y: 340)))
+        view.mouseUp(with: mouse(.leftMouseUp, CGPoint(x: 450, y: 100)))
+        for start in [CGPoint(x: 230, y: 210), CGPoint(x: 450, y: 155), CGPoint(x: 500, y: 380)] {
+            view.mouseDown(with: mouse(.leftMouseDown, start))
+            view.mouseDragged(with: mouse(.leftMouseDragged, CGPoint(x: 520, y: 130)))
+            panel.cancelOperation(nil)
+            view.mouseUp(with: mouse(.leftMouseUp, CGPoint(x: 530, y: 140)))
+            try check(results.isEmpty && (try captureButton(in: view, named: "复制")).isEnabled,
+                      "Esc 撤回本次拖动，松手后继续框选")
+        }
+        try check(panel.performKeyEquivalent(with: selectAll) && results.isEmpty, "⌘A 扩大到当前屏幕，等待确认")
+        _ = panel.performKeyEquivalent(with: key(kVK_ANSI_Z, "z", .command))
+        _ = panel.performKeyEquivalent(with: key(kVK_Return, "\r"))
+        try check(results == [CGRect(x: 40, y: 60, width: 410, height: 240)], "撤销全选后保留原选区")
+        let full = CapturePanel(shot: shot, frame: frame) { _, edits in results.append(edits?.visible) }
+        defer { full.close() }
+        try check(full.performKeyEquivalent(with: selectAll), "未框选时 ⌘A 选择当前显示器")
+        _ = full.performKeyEquivalent(with: key(kVK_Return, "\r"))
+        try check(results.last == CGRect(origin: .zero, size: shot.size), "全屏范围不受副屏坐标影响")
     }
 
     static func pins() throws {
@@ -129,6 +157,74 @@ extension Checks {
         pins.toggle()
         pins.closeAll()
         try check(pins.panels.isEmpty && !pins.hidden, "关闭已隐藏的全部贴图")
+        try pinLevels(shot: shot, frame: frame)
+    }
+
+    private static func pinLevels(shot: Shot, frame: CGRect) throws {
+        let suite = "PinShotChecks.pins.\(UUID())"
+        guard let defaults = UserDefaults(suiteName: suite) else { throw CheckFailure("贴图设置域") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let pins = PinCollection(preferences: defaults)
+        defer { pins.closeAll() }
+        let controller = AppController(pins: pins)
+        let menu = NSMenu()
+        func bringForward() -> NSMenuItem? {
+            controller.menuNeedsUpdate(menu)
+            return menu.item(withTitle: "将贴图移到前面")
+        }
+        // Only compare windows in this test process, in front-to-back order.
+        func above(_ pin: NSWindow, _ other: NSWindow) -> Bool {
+            let order = NSWindow.windowNumbers(options: []) ?? []
+            guard let a = order.firstIndex(of: NSNumber(value: pin.windowNumber)),
+                  let b = order.firstIndex(of: NSNumber(value: other.windowNumber)) else { return false }
+            return a < b
+        }
+        let other = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        other.isReleasedWhenClosed = false
+        defer { other.close() }
+        let pin = pins.add(shot, frame: frame)
+        other.orderFrontRegardless()
+        try check(pin.level == .floating && above(pin, other) && bringForward() == nil, "初始贴图始终在普通窗口之上")
+        func toggle(_ state: NSControl.StateValue) throws {
+            guard let context = pin.contentView?.menu(for: mouse(.rightMouseDown, .zero)),
+                  let item = context.item(withTitle: "始终置顶") else { throw CheckFailure("右键切换置顶") }
+            try check(item.state == state && item.target === pin, "始终置顶勾选状态与当前贴图一致")
+            context.performActionForItem(at: context.index(of: item))
+        }
+        pin.setOpacity(0.7)
+        try toggle(.on)
+        try check(pin.level == .normal && pin.frame == frame && abs(pin.alphaValue - 0.7) < 0.01 && pin.shot.image === shot.image,
+                  "取消置顶保留图片、位置和透明度")
+        other.orderFrontRegardless()
+        try check(above(other, pin) && pin.isVisible, "普通贴图可被其他窗口遮住")
+        guard let action = bringForward(), action.isEnabled else { throw CheckFailure("找回普通贴图的菜单项") }
+        menu.performActionForItem(at: menu.index(of: action))
+        try check(above(pin, other) && pin.level == .normal, "移到前面只改变顺序，不重新置顶")
+        let next = pins.add(shot, frame: frame)
+        try check(next.level == .floating && pin.level == .normal, "同一图片的单张设置互不影响，也不改默认值")
+        try toggle(.off)
+        try check(pin.level == .floating && bringForward() == nil, "重新勾选后恢复置顶")
+
+        defaults.set(false, forKey: PinCollection.alwaysOnTopKey)
+        let normal = pins.add(shot, frame: frame)
+        try check(normal.level == .normal && pin.level == .floating, "关闭默认置顶只影响新贴图")
+        let reopened = PinCollection(preferences: defaults)
+        defer { reopened.closeAll() }
+        try check(reopened.add(shot, frame: frame).level == .normal, "重新创建贴图集合后仍读取普通窗口偏好")
+        pins.toggle()
+        try check(bringForward() == nil, "隐藏贴图后不显示移到前面的入口")
+        let visible = pins.add(shot, frame: frame)
+        guard let forward = bringForward() else { throw CheckFailure("新普通贴图可移到前面") }
+        menu.performActionForItem(at: menu.index(of: forward))
+        try check(visible.isVisible && !normal.isVisible && !pin.isVisible, "移到前面不暴露已隐藏贴图")
+        pins.toggle()
+        normal.orderFrontRegardless()
+        other.orderFrontRegardless()
+        menu.performActionForItem(at: menu.index(of: forward))
+        try check(above(normal, visible) && above(visible, other), "移到前面保留重叠贴图之间的前后顺序")
+        defaults.set(true, forKey: PinCollection.alwaysOnTopKey)
+        try check(pins.add(shot, frame: frame).level == .floating && normal.level == .normal && pin.level == .floating,
+                  "批量显隐与恢复默认置顶不改已有贴图层级")
     }
 
     static func shortcuts() async throws {

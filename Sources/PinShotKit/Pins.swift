@@ -2,16 +2,22 @@ import AppKit
 
 @MainActor
 package final class PinCollection {
+    package static let alwaysOnTopKey = "pins.alwaysOnTop"
+    private let preferences: UserDefaults
     package private(set) var panels: [PinPanel] = []
     package private(set) var hidden = false
+    var visibleNormalPanels: [PinPanel] { panels.filter { $0.isVisible && $0.level == .normal } }
     var onEdit: ((PinPanel) -> Void)?
     var onChange: ((Shot) -> Void)?
 
-    package init() {}
+    package init(preferences: UserDefaults = .standard) {
+        self.preferences = preferences
+    }
 
     @discardableResult package func add(_ shot: Shot, frame: CGRect) -> PinPanel {
-        // A new pin must not expose other images the user deliberately hid.
-        let panel = PinPanel(shot: shot, frame: frame)
+        // Read once per new window. Existing pins keep their individual levels.
+        let alwaysOnTop = preferences.object(forKey: Self.alwaysOnTopKey) as? Bool ?? true
+        let panel = PinPanel(shot: shot, frame: frame, alwaysOnTop: alwaysOnTop)
         panel.onEdit = onEdit
         panel.onChange = onChange
         panel.onClose = { [weak self] closed in
@@ -40,6 +46,14 @@ package final class PinCollection {
         }
     }
 
+    func bringForward() {
+        let visible = visibleNormalPanels
+        // Raise the backmost pin first to preserve overlaps. Only query our own windows.
+        let byNumber = Dictionary(uniqueKeysWithValues: visible.map { ($0.windowNumber, $0) })
+        let ordered = NSWindow.windowNumbers(options: [])?.reversed().compactMap { byNumber[$0.intValue] }
+        for panel in ordered ?? visible { panel.orderFrontRegardless() }
+    }
+
     package func closeAll() {
         for panel in panels { panel.close() }
         hidden = false
@@ -64,13 +78,14 @@ package final class PinPanel: NSPanel {
     var onClose: ((PinPanel) -> Void)?
     var onEdit: ((PinPanel) -> Void)?
     var onChange: ((Shot) -> Void)?
+    weak var editorWindow: EditorWindow?
     private var editing: PinTools?
     package var editor: EditorCanvas? { editing?.editor }
     package var toolsView: NSView? { editing?.contentView }
     package func waitForRender() async { await editing?.waitForRender() }
     package var scale: CGFloat { frame.width / shot.size.width }
 
-    package init(shot: Shot, frame: CGRect) {
+    package init(shot: Shot, frame: CGRect, alwaysOnTop: Bool = true) {
         self.shot = shot
         canvas = PinView(shot: shot)
         super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
@@ -78,7 +93,7 @@ package final class PinPanel: NSPanel {
         isReleasedWhenClosed = false
         isRestorable = false
         animationBehavior = .none
-        level = .floating
+        level = alwaysOnTop ? .floating : .normal
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         hidesOnDeactivate = false
         isOpaque = false
@@ -165,14 +180,19 @@ package final class PinPanel: NSPanel {
         onChange?(shot)
     }
 
-    package func beginEditing(_ tool: EditTool = .arrow) {
+    package func beginEditing(_ tool: EditTool? = nil) {
         guard editing == nil else { return }
+        // A second edit session could overwrite the first session's changes.
+        if let editorWindow {
+            editorWindow.present(selecting: tool)
+            return
+        }
         stopZooming()
         canvas.hideControls(animated: false)
         let tools = PinTools(pin: self)
         editing = tools
         canvas.layer?.contents = nil
-        tools.attach(tool: tool)
+        tools.attach(tool: tool ?? .arrow)
     }
 
     func finishEditing(_ result: Shot?) {
@@ -187,6 +207,15 @@ package final class PinPanel: NSPanel {
 
     func restoreTools() { editing?.layoutBar() }
 
+    @objc private func toggleAlwaysOnTop() {
+        let enabled = level != .floating
+        level = enabled ? .floating : .normal
+        editing?.level = level
+        // Keep the pin in view until another window is brought forward.
+        if isVisible { orderFrontRegardless() }
+        canvas.flash(enabled ? "已置顶" : "已取消置顶", symbol: enabled ? "pin.fill" : "pin.slash")
+    }
+
     @objc private func chooseOpacity(_ item: NSMenuItem) { setOpacity(CGFloat(item.tag) / 100) }
     @objc private func originalSize() { stopZooming(); zoom(to: 1) }
     @objc private func zoomIn() { stopZooming(); zoom(to: scale * 1.2) }
@@ -199,16 +228,22 @@ package final class PinPanel: NSPanel {
 
     func contextMenu() -> NSMenu {
         let menu = NSMenu()
-        func add(_ title: String, _ selector: Selector, _ key: String, _ icon: String) {
+        @discardableResult func add(_ title: String, _ selector: Selector, _ key: String, _ icon: String) -> NSMenuItem {
             let item = menu.addItem(withTitle: title, action: selector, keyEquivalent: key)
             item.target = self
             item.image = NSImage(systemSymbolName: icon, accessibilityDescription: title)
+            return item
         }
         add("复制图片", #selector(copyShot), "c", "doc.on.doc")
-        add("原位标注", #selector(editShot), "e", "pencil.tip")
-        add("在独立窗口编辑…", #selector(openEditor), "", "arrow.up.forward.app")
+        if editorWindow != nil {
+            add("继续在独立窗口编辑", #selector(editShot), "e", "arrow.up.forward.app")
+        } else {
+            add("原位标注", #selector(editShot), "e", "pencil.tip")
+            add("在独立窗口编辑…", #selector(openEditor), "", "arrow.up.forward.app")
+        }
         add("保存为 PNG…", #selector(saveShot), "s", "square.and.arrow.down")
         menu.addItem(.separator())
+        add("始终置顶", #selector(toggleAlwaysOnTop), "", "pin").state = level == .floating ? .on : .off
         add("放大", #selector(zoomIn), "=", "plus.magnifyingglass")
         add("缩小", #selector(zoomOut), "-", "minus.magnifyingglass")
         add("原始大小", #selector(originalSize), "0", "1.magnifyingglass")
@@ -296,7 +331,7 @@ private final class PinView: NSView {
         controls.layer?.borderColor = Ink.edge.cgColor
         controls.isHidden = true
         addSubview(controls)
-        for (i, spec) in [("pencil.tip", "原位标注  ⌘E", #selector(PinPanel.editShot)),
+        for (i, spec) in [("pencil.tip", "编辑贴图  ⌘E", #selector(PinPanel.editShot)),
                           ("doc.on.doc", "复制  ⌘C", #selector(PinPanel.copyShot)),
                           ("xmark", "关闭贴图  ⌘W", #selector(PinPanel.closeShot))].enumerated() {
             let button = NSButton(image: Ink.symbol(spec.0, size: 14, color: i == 0 ? Ink.cyan : .white)!,

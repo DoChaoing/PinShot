@@ -5,7 +5,7 @@ import SwiftUI
 package final class EditorWindow: NSWindow {
     enum Action { case cancel, copy, save, pin }
     package let canvas: EditorCanvas
-    weak var originalPin: PinPanel?
+    private weak var originalPin: PinPanel?
     package var onClose: ((EditorWindow) -> Void)?
     private let commit: (Shot, CGRect) -> Void
     private var export: Task<Void, Never>?
@@ -29,12 +29,15 @@ package final class EditorWindow: NSWindow {
         contentView = NSHostingView(rootView: root)
         setContentSize(size)
         center()
+        originalPin?.editorWindow = self
     }
 
-    func present() {
+    func present(selecting tool: EditTool? = nil) {
         NSApp.activate()
         if isMiniaturized { deminiaturize(nil) }
         makeKeyAndOrderFront(nil)
+        guard !canvas.isTyping, !canvas.isDrawing, !canvas.exporting else { return }
+        if let tool { canvas.select(tool) }
         makeFirstResponder(canvas)
     }
 
@@ -51,6 +54,7 @@ package final class EditorWindow: NSWindow {
     package override func close() {
         export?.cancel()
         export = nil
+        if originalPin?.editorWindow === self { originalPin?.editorWindow = nil }
         super.close()
         onClose?(self)
         onClose = nil
@@ -89,7 +93,7 @@ package final class EditorWindow: NSWindow {
 
     private func perform(_ action: Action) {
         if action == .cancel { close(); return }
-        guard export == nil else { return }
+        guard export == nil, !canvas.isDrawing else { return }
         canvas.finishText()
         let snapshot = canvas.edits
         canvas.exporting = true
@@ -188,7 +192,7 @@ private struct EditorView: View {
                     }
                     .labelsHidden().pickerStyle(.segmented).frame(width: 134)
                     Spacer()
-                    Text(canvas.tool == .text ? "点击图片输入，回车确认" : "拖动绘制\(canvas.tool.rawValue)")
+                    Text(canvas.tool.shiftHint ?? (canvas.tool == .text ? "点击图片输入，回车确认" : "拖动绘制\(canvas.tool.rawValue)"))
                         .lineLimit(1)
                 }
             }
@@ -215,9 +219,9 @@ private struct EditorView: View {
                 Button { action(.copy) } label: { Label("复制", systemImage: "doc.on.doc") }
                     .help("复制编辑后的图片 ⌘C")
                 Button { action(.pin) } label: {
-                    Label(updating ? "更新贴图" : "置顶贴图", systemImage: "pin.fill")
+                    Label(updating ? "更新贴图" : "新建贴图", systemImage: "pin.fill")
                 }
-                .buttonStyle(.borderedProminent).tint(.blue).help("应用并置顶 ⌘T")
+                .buttonStyle(.borderedProminent).tint(.blue).help(updating ? "更新贴图 ⌘T" : "新建贴图 ⌘T")
             }
             .controlSize(.large)
             .padding(.horizontal, 18)

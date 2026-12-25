@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 @MainActor
 package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let keys = HotKeys.shared
-    private let pins = PinCollection()
+    private let pins: PinCollection
     private var editors: [EditorWindow] = []
     private var statusItem: NSStatusItem?
     private var overlay: CapturePanel?
@@ -17,7 +17,10 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
     private var copyingSelection = false
     private var pinAfterCopy = false
 
-    package override init() { super.init() }
+    package init(pins: PinCollection = PinCollection()) {
+        self.pins = pins
+        super.init()
+    }
 
     package func applicationDidFinishLaunching(_ notification: Notification) {
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -61,7 +64,7 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
     }
 
     package func applicationDidChangeScreenParameters(_ notification: Notification) {
-        overlay?.cancelOperation(nil)
+        overlay?.canvas.finish(.cancel)
         pins.recoverOffscreenPins()
     }
 
@@ -97,6 +100,9 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
         add("最近贴图…", "clock.arrow.circlepath", #selector(recent), command: .history, enabled: available)
         add("打开图片编辑…", "square.and.pencil", #selector(openImage), enabled: available)
         menu.addItem(.separator())
+        if !pins.visibleNormalPanels.isEmpty {
+            add("将贴图移到前面", "square.on.square", #selector(bringPinsForward), enabled: available)
+        }
         let toggleTitle = pins.hidden ? "显示全部贴图" : "隐藏全部贴图"
         let suffix = count == 0 ? "" : "（\(count)）"
         add(toggleTitle + suffix, pins.hidden ? "eye" : "eye.slash", #selector(toggle),
@@ -114,6 +120,7 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
     @objc private func paste() { perform(.paste) }
     @objc private func recent() { perform(.history) }
     @objc private func toggle() { perform(.toggle) }
+    @objc private func bringPinsForward() { pins.bringForward() }
     @objc private func openSettings() {
         guard overlay == nil, !capturing else { return }
         settings.present()
@@ -138,7 +145,7 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
     }
 
     private func edit(_ shot: Shot, pin: PinPanel? = nil, sourceFrame: CGRect? = nil) {
-        if let pin, let current = editors.first(where: { $0.originalPin === pin }) {
+        if let current = pin?.editorWindow {
             current.present()
             return
         }
@@ -174,11 +181,15 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
 
     private func showHistory(at point: CGPoint, screen: NSScreen) {
         if shelf?.isVisible == true { shelf?.orderOut(nil); return }
-        let panel = HistoryPanel(history: history) { [weak self] image, edit in
-            guard let self else { return }
-            let frame = PinGeometry.fitted(image.size, near: point, in: screen.visibleFrame)
-            let pin = self.pins.add(image, frame: frame)
-            if edit { pin.beginEditing() }
+        let panel = HistoryPanel(history: history) { [weak self] output in
+            switch output {
+            case .copy(let png): ImageActions.copy(png)
+            case .save(let png): ImageActions.save(png)
+            case .pin(let image, let edit):
+                let frame = PinGeometry.fitted(image.size, near: point, in: screen.visibleFrame)
+                let pin = self?.pins.add(image, frame: frame)
+                if edit { pin?.beginEditing() }
+            }
         }
         shelf = panel
         panel.present(at: point, in: screen.visibleFrame)
