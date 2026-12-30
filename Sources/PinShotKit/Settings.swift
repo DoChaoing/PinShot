@@ -102,7 +102,7 @@ private struct SettingsView: View {
     @StateObject private var page: SettingsPage
     @Environment(\.colorScheme) private var appearance
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.3" }
+    private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.4" }
 
     init(keys: HotKeys, login: LoginItem, history: ShotHistory, preferences: Bool = false) {
         _keys = ObservedObject(wrappedValue: keys)
@@ -178,17 +178,19 @@ private struct SettingsView: View {
                     heading("全局快捷键", symbol: "keyboard", tint: .blue)
                     Spacer()
                     Menu {
-                        Button("两键 · ⌘1 / ⌘2 / ⌘3（默认）") { keys.apply(Shortcut.defaults) }
-                        Button("单手 · ⌘⇧1 / ⌘⇧2（避开标签切换）") { keys.apply(Shortcut.shifted) }
+                        Button("默认 · ⌘1 / ⌘2 / ⇧⌘X") { keys.apply(Shortcut.defaults) }
+                        Button("字母 · ⌥⇧ A / S / D") { keys.apply(Shortcut.homeRow) }
+                        Button("单手 · ⇧⌘ 1 / 2 / X") { keys.apply(Shortcut.shifted) }
                     } label: {
-                        Text(keys.shortcuts == Shortcut.defaults ? "两键方案" : keys.shortcuts == Shortcut.shifted ? "单手方案" : "自定义")
+                        Text(keys.shortcuts == Shortcut.defaults ? "默认方案" : keys.shortcuts == Shortcut.homeRow ? "字母方案" :
+                             keys.shortcuts == Shortcut.shifted ? "单手方案" : "自定义")
                     }
                     .fixedSize()
                 }
                 .padding(.horizontal, 3)
                 card {
                     VStack(spacing: 0) {
-                        ForEach(Command.allCases) { command in
+                        ForEach(Command.allCases.filter { $0 != .history || keys.shortcuts[$0] != nil }) { command in
                             if command != .capture { Divider().padding(.leading, 60) }
                             ShortcutRow(command: command, keys: keys)
                         }
@@ -200,7 +202,8 @@ private struct SettingsView: View {
                     } else if keys.recording != nil {
                         Text("按下新组合键，Esc 取消，⌫ 清除。").foregroundStyle(.tint)
                     } else {
-                        Text(keys.shortcuts == Shortcut.defaults ? "⌘1、⌘2、⌘3 可能影响浏览器切换标签页，可在右侧菜单换为单手方案。" :
+                        Text(keys.shortcuts == Shortcut.defaults ? "轻按 ⌘2 贴剪贴板图片。没有图片时贴出最近一张，Esc 取消。可切换字母方案。" :
+                              keys.shortcuts == Shortcut.homeRow ? "按住 ⌥⇧，用 A 截图、S 贴图、D 批量显隐。连按 S 切换图片。" :
                               "点按一行即可修改。⌘ Command    ⇧ Shift    ⌥ Option    ⌃ Control")
                     }
                 }
@@ -210,7 +213,7 @@ private struct SettingsView: View {
 
             HStack(alignment: .top, spacing: 12) {
                 guide("截图标注", symbol: "pencil.tip", tint: .blue,
-                      [("全选屏幕", "⌘A"), ("切换工具", "1 – 7"), ("调整选区", "V"), ("显隐工具栏", "Tab"),
+                      [("全选屏幕", "⌘A"), ("箭头 / 矩形 / 文字", "A / R / T"), ("调整选区", "V"), ("显隐工具栏", "Tab"),
                        ("撤销 / 重做", "⌘Z / ⇧⌘Z"), ("复制 / 贴图", "回车 / 空格")])
                 guide("操作贴图", symbol: "pin.fill", tint: .teal,
                       [("始终置顶", "右键切换"), ("缩放", "滚动或捏合"), ("不透明度", "⌥ + 滚动"),
@@ -350,7 +353,13 @@ private struct ShortcutRow: View {
                     .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
                     .frame(width: 30, height: 30)
                     .background(tint.gradient, in: RoundedRectangle(cornerRadius: 8))
-                Text(command.title).font(.system(size: 13, weight: .medium))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(command.title).font(.system(size: 13, weight: .medium))
+                    if command == .paste, let binding = keys.shortcuts[command], !binding.flags.isEmpty {
+                        Text("按住 \(binding.keycaps.dropLast().joined())，连按 \(binding.keycaps.last ?? binding.label) 切换，松开贴图")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                }
                 Spacer(minLength: 2)
                 if keys.unavailable.contains(command) && !listening {
                     Text(keys.isSystemKey(command) ? "系统占用" : "注册失败").font(.caption).foregroundStyle(.orange)
@@ -384,7 +393,7 @@ private struct ShortcutRow: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hover.active)
         .accessibilityLabel("修改\(command.title)快捷键")
         .accessibilityValue(keys.shortcuts[command]?.label ?? "未设置")
-        .help(command == .history ? "点击后录制快捷键，Esc 取消，⌫ 清除。默认 ⌘3 打开最近贴图，空格预览，左右键切换。" :
+        .help(command == .paste ? "点击后录制快捷键，Esc 取消，⌫ 清除。从菜单栏打开最近贴图可停留预览。" :
               "点击后录制快捷键，Esc 取消，⌫ 清除")
     }
 }

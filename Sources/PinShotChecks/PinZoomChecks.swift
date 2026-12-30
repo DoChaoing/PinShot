@@ -36,7 +36,7 @@ extension Checks {
             }
             let location = anchor ?? CGPoint(x: pin.frame.midX, y: pin.frame.midY)
             cg.location = CGPoint(x: location.x, y: NSScreen.screens[0].frame.maxY - location.y)
-            if option { cg.flags = .maskAlternate }
+            cg.flags = option ? .maskAlternate : []
             if momentum { cg.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 2) }
             if fraction != 0 { cg.setIntegerValueField(.scrollWheelEventFixedPtDeltaAxis1, value: fraction) }
             guard let event = NSEvent(cgEvent: cg) else { throw CheckFailure("读取滚轮事件") }

@@ -7,7 +7,17 @@ package enum EditTool: String, CaseIterable, Sendable {
 
     var usesInk: Bool { self == .pen || self == .arrow || self == .rectangle || self == .text }
 
-    var shortcut: String { "\(Self.allCases.firstIndex(of: self)! + 1)" }
+    var shortcut: String {
+        switch self {
+        case .pen: "B"
+        case .arrow: "A"
+        case .rectangle: "R"
+        case .text: "T"
+        case .mosaic: "M"
+        case .cover: "X"
+        case .crop: "C"
+        }
+    }
 
     var shiftHint: String? {
         switch self {
@@ -17,9 +27,11 @@ package enum EditTool: String, CaseIterable, Sendable {
         }
     }
 
-    static func matching(_ key: String?) -> EditTool? {
-        guard let key, let digit = Int(key), (1...allCases.count).contains(digit) else { return nil }
-        return allCases[digit - 1]
+    static func matching(_ key: String?, editing: Bool = true) -> EditTool? {
+        guard let key else { return nil }
+        // Legacy number keys are local to an active editor.
+        if editing, let digit = Int(key), (1...allCases.count).contains(digit) { return allCases[digit - 1] }
+        return allCases.first { $0.shortcut == key.uppercased() }
     }
 
     var icon: String {

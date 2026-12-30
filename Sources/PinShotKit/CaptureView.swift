@@ -288,7 +288,7 @@ package final class CaptureView: NSView {
         default:
             guard flags == .command else { return false }
             switch event.charactersIgnoringModifiers?.lowercased() {
-            case "t", "v": finish(.pin)
+            case "t": finish(.pin)
             case "e": finish(.edit)
             case "c": finish(.copy)
             case "s": finish(.save)

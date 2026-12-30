@@ -64,15 +64,25 @@ package final class EditorWindow: NSWindow {
         if !canvas.cancelCurrentInput() { close() }
     }
 
+    // Unmodified tool keys may bypass AppKit's menu key equivalents.
+    package override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+           selectTool(event) { return }
+        super.sendEvent(event)
+    }
+
+    private func selectTool(_ event: NSEvent) -> Bool {
+        guard !(firstResponder is NSTextView), !canvas.isTyping, !canvas.isDrawing, !canvas.exporting,
+              let tool = EditTool.matching(event.charactersIgnoringModifiers) else { return false }
+        canvas.select(tool)
+        return true
+    }
+
     package override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let key = event.charactersIgnoringModifiers?.lowercased()
         if let text = firstResponder as? NSTextView, text.handleEditingShortcut(event) { return true }
-        if flags.isEmpty, !(firstResponder is NSTextView), !canvas.isDrawing, !canvas.exporting,
-           let value = EditTool.matching(key) {
-            canvas.select(value)
-            return true
-        }
+        if flags.isEmpty, selectTool(event) { return true }
         if flags == [.command, .shift], key == "z" {
             canvas.step(redo: true)
             return true

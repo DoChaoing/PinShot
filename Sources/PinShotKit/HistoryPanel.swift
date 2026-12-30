@@ -201,7 +201,12 @@ package final class HistoryPanel: NSPanel {
         let entries = history.entries
         let n = entries.count
         let code = Int(event.keyCode)
+        if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "w" {
+            orderOut(nil)
+            return true
+        }
         if flags.isEmpty, code == kVK_Escape {
+            if event.isARepeat { return true }
             if selection.confirmClear { selection.confirmClear = false }
             else if previewing && !selection.loading { preview(nil) }
             else { orderOut(nil) }
@@ -214,6 +219,8 @@ package final class HistoryPanel: NSPanel {
             switch event.charactersIgnoringModifiers?.lowercased() {
             case "c": choose(id, .copy)
             case "s": choose(id, .save)
+            case "t": choose(id, .pin)
+            case "e": choose(id, .edit)
             default: return false
             }
             return true
@@ -222,16 +229,17 @@ package final class HistoryPanel: NSPanel {
         switch code {
         case kVK_LeftArrow: selection.select(entries[max(0, index - 1)].id)
         case kVK_RightArrow: selection.select(entries[min(n - 1, index + 1)].id)
-        case kVK_UpArrow: if index >= 5 { selection.select(entries[index - 5].id) }
-        case kVK_DownArrow: if index < 5 && n > 5 { selection.select(entries[min(index + 5, n - 1)].id) }
+        case kVK_UpArrow:
+            let step = previewing ? 1 : 5
+            if index >= step { selection.select(entries[index - step].id) }
+        case kVK_DownArrow:
+            if previewing { selection.select(entries[min(index + 1, n - 1)].id) }
+            else if index < 5 && n > 5 { selection.select(entries[min(index + 5, n - 1)].id) }
         case kVK_Space: if !event.isARepeat { preview(previewing ? nil : id) }
         case kVK_Return, kVK_ANSI_KeypadEnter: choose(id, .pin)
         case kVK_ANSI_E: choose(id, .edit)
         case kVK_Delete, kVK_ForwardDelete: if !event.isARepeat { remove(id) }
-        default:
-            guard let digit = Int(event.charactersIgnoringModifiers ?? ""), (0...9).contains(digit) else { return false }
-            let target = digit == 0 ? 9 : digit - 1
-            if target < n { choose(entries[target].id, .pin) }
+        default: return false
         }
         return true
     }
@@ -309,6 +317,7 @@ private struct HistoryShelf: View {
                     step(-1)
                     HistoryPreview(history: history, item: item)
                         .id(item.id)
+                        .contextMenu { actions(for: item) }
                     step(1)
                 }
                 .disabled(selection.loading)
@@ -329,13 +338,11 @@ private struct HistoryShelf: View {
                     Text(selection.confirmClear ? "Esc  取消清空" : "Esc  关闭")
                 }
                 else {
-                    Text(selection.previewing ? "← →  切换" : "方向键  选择")
+                    Text(selection.previewing ? "← →  切换" : "方向键  选图")
                     Text(selection.previewing ? "Esc  返回" : "点击或空格  预览")
-                    Text("1–9 / 0 或 ↩  贴图")
+                    Text("回车  贴图").foregroundStyle(accent)
                     Text("⌘C  复制")
-                    Text("⌘S  另存")
-                    Text("E  标注")
-                    Text("⌫  删除")
+                    Text("右键  更多")
                 }
                 Spacer()
                 Label("仅本机", systemImage: "lock")
@@ -375,12 +382,6 @@ private struct HistoryShelf: View {
                     .resizable().scaledToFit().frame(maxWidth: .infinity).frame(height: 91)
                     .background(.black.opacity(0.22))
                     .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(alignment: .topLeading) {
-                        Text("\((index + 1) % 10)").font(.system(size: 12, weight: .bold, design: .rounded))
-                            .frame(width: 20, height: 20).foregroundStyle(active ? .black : .white)
-                            .background(active ? accent : .black.opacity(0.72), in: RoundedRectangle(cornerRadius: 6))
-                            .padding(5)
-                    }
                 HStack(spacing: 4) {
                     Text(verbatim: "\(item.width)×\(item.height)")
                         .font(.system(size: 11.5, weight: .semibold, design: .rounded))
@@ -401,35 +402,38 @@ private struct HistoryShelf: View {
         .help("\(item.width) × \(item.height) 像素 · \(ShelfClock.full(item.date))\n右键查看更多操作")
         .accessibilityLabel("预览第 \(index + 1) 张，\(item.width) × \(item.height)，\(stamp)")
         .accessibilityAddTraits(active ? .isSelected : [])
-        .contextMenu {
-            Button("新建贴图", systemImage: "pin") { choose(item.id, .pin) }
-            Button("原位标注", systemImage: "pencil.tip") { choose(item.id, .edit) }
-            Divider()
-            Button("复制图片", systemImage: "doc.on.doc") { choose(item.id, .copy) }
-            Button("另存为 PNG…", systemImage: "square.and.arrow.down") { choose(item.id, .save) }
-            Divider()
-            Button("删除记录", systemImage: "trash", role: .destructive) { remove(item.id) }
-        }
+        .contextMenu { actions(for: item) }
         .overlay(alignment: .topTrailing) {
             if active {
                 HStack(spacing: 4) {
                     Button { choose(item.id, .copy) } label: {
-                        Image(systemName: "doc.on.doc").frame(width: 22, height: 22).background(.black.opacity(0.75), in: Circle())
+                        Image(systemName: "doc.on.doc").frame(width: 26, height: 26).background(.black.opacity(0.78), in: Circle())
                     }
                     .help("复制图片 ⌘C").accessibilityLabel("复制第 \(index + 1) 张图片")
-                    Button { remove(item.id) } label: {
-                        Image(systemName: "trash").frame(width: 22, height: 22).background(.black.opacity(0.75), in: Circle())
+                    Button { choose(item.id, .pin) } label: {
+                        Image(systemName: "pin.fill").frame(width: 26, height: 26)
+                            .foregroundStyle(.black).background(accent, in: Circle())
                     }
-                    .help("删除这条记录 ⌫").accessibilityLabel("删除第 \(index + 1) 条记录")
+                    .help("贴图 回车").accessibilityLabel("贴出第 \(index + 1) 张图片")
                 }
                 .font(.system(size: 11, weight: .semibold)).buttonStyle(.plain).padding(10)
             }
         }
         .onContinuousHover { if case .active = $0 { selection.hover(item.id) } }
     }
+
+    @ViewBuilder private func actions(for item: ShotHistory.Entry) -> some View {
+        Button("新建贴图", systemImage: "pin") { choose(item.id, .pin) }
+        Button("原位标注", systemImage: "pencil.tip") { choose(item.id, .edit) }
+        Divider()
+        Button("复制图片", systemImage: "doc.on.doc") { choose(item.id, .copy) }
+        Button("另存为 PNG…", systemImage: "square.and.arrow.down") { choose(item.id, .save) }
+        Divider()
+        Button("删除记录", systemImage: "trash", role: .destructive) { remove(item.id) }
+    }
 }
 
-private struct HistoryPreview: View {
+struct HistoryPreview: View {
     let history: ShotHistory
     let item: ShotHistory.Entry
     private final class Content: ObservableObject {

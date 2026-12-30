@@ -51,6 +51,7 @@ extension Checks {
         }
         try check(panel.firstResponder is NSTextView, "文字输入获取键盘焦点")
         try check(!panel.performKeyEquivalent(with: key(kVK_ANSI_1, "1")) && editor.tool == .text, "文字输入不触发工具")
+        try check(!panel.performKeyEquivalent(with: key(kVK_ANSI_R, "r")) && editor.tool == .text, "打字时 R 不切换矩形")
         try check(panel.performKeyEquivalent(with: key(kVK_ANSI_A, "a", .command)) && editor.isTyping &&
                   editor.edits.visible == CGRect(x: 90, y: 62, width: 730, height: 348), "文字输入时 ⌘A 只全选文字")
         input.stringValue = "落日余晖"
@@ -130,7 +131,7 @@ extension Checks {
             view.mouseUp(with: mouse(.leftMouseUp, end, flags: .shift))
         }
         drag(10, 20, 580, 390)
-        _ = panel.performKeyEquivalent(with: key(kVK_ANSI_2, "2"))
+        _ = panel.performKeyEquivalent(with: key(kVK_ANSI_A, "a"))
         drag(60, 240, 180, 256)
         drag(300, 340, 240, 390)
         _ = panel.performKeyEquivalent(with: key(kVK_ANSI_3, "3"))

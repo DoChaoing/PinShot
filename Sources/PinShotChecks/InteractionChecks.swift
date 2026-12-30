@@ -21,7 +21,7 @@ extension Checks {
         let commands: [(NSEvent, CaptureAction)] = [
             (key(kVK_Return, "\r"), .copy), (key(kVK_ANSI_C, "c", .command), .copy),
             (key(kVK_ANSI_T, "t", .command), .pin), (key(kVK_ANSI_S, "s", .command), .save),
-            (key(kVK_ANSI_V, "v", .command), .pin), (key(kVK_Space, " "), .pin),
+            (key(kVK_Space, " "), .pin),
             (key(kVK_ANSI_E, "e", .command), .edit),
             (key(kVK_Escape, "\u{1b}"), .cancel),
         ]
@@ -43,6 +43,8 @@ extension Checks {
             try check(!toolbar.isHidden && toolbar.frame.width > 180 && view.bounds.contains(toolbar.frame),
                       "工具栏可见并位于屏内")
             if index == 0 {
+                try check(!panel.performKeyEquivalent(with: key(kVK_ANSI_V, "v", .command)) &&
+                          events.isEmpty, "截图选区不抢占 ⌘V")
                 try renderIfRequested(view, name: "selection")
                 _ = panel.performKeyEquivalent(with: key(kVK_RightArrow, "\u{f703}"))
                 _ = panel.performKeyEquivalent(with: key(kVK_UpArrow, "\u{f700}", .shift))
@@ -230,12 +232,15 @@ extension Checks {
     static func shortcuts() async throws {
         try check(Shortcut.defaults[.capture]?.label == "⌘1", "默认截图键")
         try check(Shortcut.defaults[.paste]?.label == "⌘2", "默认贴图键")
-        try check(Shortcut.defaults[.history]?.label == "⌘3", "默认最近贴图键")
+        try check(Shortcut.defaults[.history] == nil && Shortcut.defaults.count == 3, "最近贴图合入 ⌘2，释放 ⌘3")
         var prior = Shortcut.defaults
-        prior[.history] = Shortcut.shifted[.history]
+        prior[.history] = Shortcut(kVK_ANSI_3, flags: .command)
         let previousData = try JSONEncoder().encode(prior)
         try check(Shortcut.load(previousData, legacy: false, migrateHistory: true) == Shortcut.defaults &&
-                  Shortcut.load(previousData, legacy: false) == prior, "仅迁移旧版默认方案，保留重新录制的 ⇧⌘A")
+                  Shortcut.load(previousData, legacy: false) == prior, "移除旧版默认 ⌘3，保留用户重新录制的组合")
+        prior[.history] = Shortcut(kVK_ANSI_H, flags: [.option, .command])
+        let customHistory = try JSONEncoder().encode(prior)
+        try check(Shortcut.load(customHistory, legacy: false, migrateHistory: true) == prior, "保留独立自定义历史快捷键")
         for scheme in [Shortcut.shifted, prior.filter { $0.key != .history }] {
             let data = try JSONEncoder().encode(scheme)
             try check(Shortcut.load(data, legacy: false, migrateHistory: true) == scheme, "保留单手方案或已清除的最近贴图快捷键")
@@ -259,6 +264,10 @@ extension Checks {
         try check(Shortcut.load(oldData) == Shortcut.defaults, "旧版默认组合升级到 Command")
         try check(Shortcut.load(oldData, legacy: false) == oldBindings, "新方案不复写用户自定义及清除的历史快捷键")
         let reserved = Shortcut.systemBindings()
+        try check(Command.allCases.compactMap { Shortcut.homeRow[$0]?.label } == ["⌥⇧A", "⌥⇧S", "⌥⇧D"],
+                  "字母方案三个相邻按键与设置行顺序一致")
+        let layout = try JSONEncoder().encode(Shortcut.homeRow)
+        try check(Shortcut.load(layout, legacy: false) == Shortcut.homeRow, "字母方案保存后可恢复")
         print("默认组合与已启用的系统快捷键重叠：\(reserved.intersection(Shortcut.defaults.values).count)")
         if let icon = NSImage(contentsOfFile: "dist/Development.noindex/PinShot.app/Contents/Resources/PinShot.icns")
             ?? NSImage(contentsOfFile: "/Applications/PinShot.app/Contents/Resources/PinShot.icns") {
@@ -303,10 +312,10 @@ extension Checks {
         for (command, binding) in keys.shortcuts where reserved.contains(binding) {
             try check(keys.unavailable.contains(command), "不注册已启用的系统快捷键")
         }
-        if let action = keys.shortcuts.keys.first(where: { !keys.unavailable.contains($0) }) {
+        func sendHotKey(_ action: Command, _ kind: Int) throws {
             // A private Carbon event targeting our test callback, never the PinShot app.
             var event: EventRef?
-            let result = CreateEvent(nil, OSType(kEventClassKeyboard), UInt32(kEventHotKeyPressed),
+            let result = CreateEvent(nil, OSType(kEventClassKeyboard), UInt32(kind),
                                      0, 0, &event)
             guard result == noErr, let event else { throw CheckFailure("创建测试快捷键事件") }
             defer { ReleaseEvent(event) }
@@ -314,8 +323,24 @@ extension Checks {
             SetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
                               MemoryLayout<EventHotKeyID>.size, &id)
             SendEventToEventTarget(event, GetApplicationEventTarget())
-            try check(received == [action], "Carbon 事件分发到测试回调")
         }
+        for action in keys.shortcuts.keys where !keys.unavailable.contains(action) {
+            received.removeAll()
+            try sendHotKey(action, kEventHotKeyPressed)
+            if action == .paste { try sendHotKey(action, kEventHotKeyPressed) }
+            try sendHotKey(action, kEventHotKeyReleased)
+            try check(received == [action], "Carbon 单次按下只触发一次，松开主键不执行操作")
+            if action == .paste {
+                try sendHotKey(action, kEventHotKeyPressed)
+                try sendHotKey(action, kEventHotKeyReleased)
+                try check(received == [.paste, .paste], "按住修饰键再次点击可继续切换")
+            }
+        }
+        let priorBindings = keys.shortcuts
+        var invalid = Shortcut.homeRow
+        invalid[.history] = Shortcut(kVK_ANSI_3, flags: [.command, .shift])
+        keys.apply(invalid)
+        try check(keys.shortcuts == priorBindings && keys.warning != nil, "预设冲突时恢复整套快捷键")
         keys.beginRecording(.capture)
         settings.sendEvent(key(kVK_ANSI_A, "a"))
         try check(keys.recording == .capture && keys.warning != nil, "录制时拒绝无修饰键的字母")
@@ -332,8 +357,10 @@ extension Checks {
             try check(keys.recording == .capture && keys.warning != nil && keys.shortcuts[.capture] == old,
                       "快捷键已占用时保留旧绑定")
         }
-        settings.sendEvent(key(kVK_ANSI_2, "2", [.command]))
-        try check(keys.recording == .capture && keys.warning?.contains("剪贴板贴图") == true, "检测重复快捷键")
+        if let paste = keys.shortcuts[.paste] {
+            settings.sendEvent(key(paste.code, paste.equivalent, paste.flags))
+            try check(keys.recording == .capture && keys.warning?.contains("贴图与最近贴图") == true, "检测重复快捷键")
+        }
         settings.sendEvent(key(kVK_Escape, "\u{1b}"))
         try check(keys.recording == nil && keys.warning == nil, "Esc 取消快捷键录制")
     }
@@ -345,11 +372,11 @@ extension Checks {
         try check(menu.item(withTitle: "区域截图")?.isEnabled == true, "菜单栏有截图入口")
         try check(menu.item(withTitle: "打开图片编辑…")?.isEnabled == true, "菜单栏有图片编辑入口")
         let paste = menu.item(withTitle: "剪贴板贴图")
-        let unavailable = HotKeys.shared.unavailable.contains(.paste)
-        try check(paste?.keyEquivalent == (unavailable ? "" : "2"), "菜单栏仅展示可用快捷键")
+        let binding = HotKeys.shared.unavailable.contains(.paste) ? nil : HotKeys.shared.shortcuts[.paste]
+        try check(paste?.keyEquivalent == (binding?.equivalent ?? ""), "菜单栏仅展示可用快捷键")
         try check(menu.item(withTitle: "最近贴图…") != nil, "菜单栏选择历史贴图")
-        if !unavailable {
-            try check(paste?.keyEquivalentModifierMask == [.command], "菜单显示 ⌘ 修饰键")
+        if let binding {
+            try check(paste?.keyEquivalentModifierMask == binding.flags, "菜单显示当前方案的修饰键")
         }
         try check(menu.item(withTitle: "隐藏全部贴图")?.isEnabled == false, "无贴图时停用显隐")
     }

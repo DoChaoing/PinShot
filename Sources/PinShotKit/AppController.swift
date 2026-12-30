@@ -14,8 +14,8 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
     private var swipe = StatusSwipe()
     private var monitor: Any?
     private var shelf: HistoryPanel?
-    private var copyingSelection = false
-    private var pinAfterCopy = false
+    private var switcher: PasteSwitcher?
+    private var pendingCopy: Task<Shot, Error>?
 
     package init(pins: PinCollection = PinCollection()) {
         self.pins = pins
@@ -63,6 +63,7 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
     }
 
     package func applicationDidChangeScreenParameters(_ notification: Notification) {
+        switcher?.cancelOperation(nil)
         overlay?.canvas.finish(.cancel)
         pins.recoverOffscreenPins()
     }
@@ -72,6 +73,7 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
     }
 
     package func applicationWillTerminate(_ notification: Notification) {
+        switcher?.cancelOperation(nil)
         if let monitor { NSEvent.removeMonitor(monitor) }
         keys.stop()
     }
@@ -116,7 +118,7 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
     }
 
     @objc private func capture() { perform(.capture, fromMenu: true) }
-    @objc private func paste() { perform(.paste) }
+    @objc private func paste() { perform(.paste, fromMenu: true) }
     @objc private func recent() { perform(.history) }
     @objc private func toggle() { perform(.toggle) }
     @objc private func bringPinsForward() { pins.bringForward() }
@@ -195,12 +197,16 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
     }
 
     private func perform(_ command: Command, fromMenu: Bool = false) {
+        if let switcher {
+            if command == .paste && !fromMenu { switcher.advance(); return }
+            switcher.cancelOperation(nil)
+        }
         if command == .paste, let overlay {
             if !(overlay.firstResponder is NSTextView) { overlay.canvas.finish(.pin) }
             return
         }
-        if command == .paste && copyingSelection { pinAfterCopy = true; return }
-        guard overlay == nil, !capturing, NSApp.modalWindow == nil else { return }
+        let pending = pendingCopy
+        guard overlay == nil, !capturing || (command == .paste && pending != nil), NSApp.modalWindow == nil else { return }
         let dismissedShelf = shelf?.isVisible == true
         if command != .history { shelf?.orderOut(nil) }
         switch command {
@@ -229,11 +235,29 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
         case .paste:
             guard let screen = NSScreen.atPointer else { return }
             let location = NSEvent.mouseLocation
+            if !fromMenu, let shortcut = keys.shortcuts[.paste], !shortcut.flags.isEmpty {
+                let panel = PasteSwitcher(history: history, shortcut: shortcut) { [weak self] shot in
+                    guard let self else { return }
+                    switcher = nil
+                    guard let shot else { return }
+                    pins.add(shot, frame: PinGeometry.fitted(shot.size, near: location, in: screen.visibleFrame))
+                    if !history.entries.contains(where: { $0.id == shot.id }) { history.remember(shot) }
+                }
+                switcher = panel
+                panel.present(in: screen.visibleFrame, read: {
+                    // ⌘2 immediately after Return must not read the preceding clipboard.
+                    if let pending { return try? await pending.value }
+                    return try? await ImageActions.paste()
+                })
+                return
+            }
             capturing = true
             Task {
                 defer { capturing = false }
                 do {
-                    let shot = try await ImageActions.paste()
+                    let shot: Shot
+                    if let pending { shot = try await pending.value }
+                    else { shot = try await ImageActions.paste() }
                     let frame = PinGeometry.fitted(shot.size, near: location, in: screen.visibleFrame)
                     pins.add(shot, frame: frame)
                     if !history.entries.contains(where: { $0.id == shot.id }) { history.remember(shot) }
@@ -255,18 +279,16 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
         overlay = nil
         Feedback.capturing = false
         guard let edits, action != .cancel else { return }
-        copyingSelection = action == .copy
+        let render = Task.detached(priority: .userInitiated) { try edits.render() }
+        if action == .copy { pendingCopy = render }
         capturing = true
         Task {
-            defer { capturing = false; copyingSelection = false; pinAfterCopy = false }
+            defer { capturing = false; pendingCopy = nil }
             do {
-                let result = try await Task.detached(priority: .userInitiated) { try edits.render() }.value
+                let result = try await render.value
                 switch action {
                 case .copy:
                     ImageActions.copy(result)
-                    if pinAfterCopy, let screen = NSScreen.atPointer {
-                        pins.add(result, frame: PinGeometry.fitted(result.size, near: NSEvent.mouseLocation, in: screen.visibleFrame))
-                    }
                 case .save: Task { ImageActions.save(result) }
                 case .pin, .edit:
                     let source = edits.source.image

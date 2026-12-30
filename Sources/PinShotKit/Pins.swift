@@ -25,7 +25,7 @@ package final class PinCollection {
         }
         panels.append(panel)
         panel.orderFrontRegardless()
-        // A new pin is ready for direct editing with 1–7, ⌘E and ⌘C without
+        // A new pin is ready for direct editing with tool keys, ⌘E and ⌘C without
         // requiring a preliminary click. Nonactivating panels can be key alone.
         panel.makeKeyAndOrderFront(nil)
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
@@ -314,6 +314,10 @@ package final class PinPanel: NSPanel {
     package override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let key = event.charactersIgnoringModifiers?.lowercased()
+        if event.isARepeat, !(firstResponder is NSTextView),
+           (flags == .command && (key == "e" || key == "w")) || (flags.isEmpty && key == "\u{1b}") {
+            return true
+        }
         if canZoom, flags == .command || (flags == [.command, .shift] && (key == "+" || key == "=")) {
             switch key {
             case "0": originalSize(); return true
@@ -329,7 +333,7 @@ package final class PinPanel: NSPanel {
             }
             return editing.handle(event) || super.performKeyEquivalent(with: event)
         }
-        if flags.isEmpty, let tool = EditTool.matching(event.charactersIgnoringModifiers) {
+        if flags.isEmpty, !event.isARepeat, let tool = EditTool.matching(key, editing: false) {
             beginEditing(tool)
             return true
         }

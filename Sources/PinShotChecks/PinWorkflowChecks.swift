@@ -40,6 +40,8 @@ extension Checks {
         }
         press(kVK_ANSI_E, "e", .command)
         guard let editor = pin.editor, let tools = pin.toolsView else { throw CheckFailure("直接在贴图上编辑") }
+        _ = pin.performKeyEquivalent(with: key(kVK_ANSI_E, "e", .command, repeatKey: true))
+        try check(pin.editor === editor, "按住 ⌘E 不反复进入和退出标注")
         try check(editor.window === pin && editor.frame.size == frame.size && editor.tool == .arrow, "贴图复用原窗口")
         try check(tools.window?.parent === pin && tools.window?.canBecomeKey == false, "标注工具浮在贴图旁且不抢焦点")
         draw(editor, from: CGPoint(x: 320, y: 60), to: CGPoint(x: 165, y: 140))
@@ -59,7 +61,9 @@ extension Checks {
               let toggle = menu.item(withTitle: "始终置顶") else { throw CheckFailure("贴图置顶开关") }
         menu.performActionForItem(at: menu.index(of: toggle))
         press(kVK_ANSI_6, "6")
-        guard let cover = pin.editor else { throw CheckFailure("按数字直接进入标注") }
+        try check(pin.editor == nil, "普通贴图不响应数字键")
+        press(kVK_ANSI_X, "x")
+        guard let cover = pin.editor else { throw CheckFailure("按 X 直接进入遮挡标注") }
         draw(cover, from: CGPoint(x: 30, y: 60), to: CGPoint(x: 90, y: 90))
         pins.toggle()
         try check(pin.toolsView?.window?.isVisible == false, "隐藏时工具不残留")
@@ -78,8 +82,14 @@ extension Checks {
         }
         separate.setFrameOrigin(frame.origin)
         separate.contentView?.layoutSubtreeIfNeeded()
-        press(kVK_ANSI_3, "3")
-        try check(pin.editor == nil && separate.canvas.tool == .rectangle, "数字键继续在同一编辑窗口标注")
+        press(kVK_ANSI_R, "r")
+        try check(pin.editor == nil && separate.canvas.tool == .rectangle, "R 继续在同一编辑窗口标注")
+        for (code, letter, tool) in [(kVK_ANSI_B, "b", EditTool.pen), (kVK_ANSI_A, "a", .arrow),
+                                     (kVK_ANSI_T, "t", .text), (kVK_ANSI_M, "m", .mosaic),
+                                     (kVK_ANSI_X, "x", .cover), (kVK_ANSI_C, "c", .crop), (kVK_ANSI_R, "r", .rectangle)] {
+            separate.sendEvent(key(code, letter))
+            try check(separate.canvas.tool == tool, "独立编辑器按 \(letter) 切换到\(tool.rawValue)")
+        }
         let imageFrame = separate.canvas.imageFrame
         draw(separate.canvas, from: CGPoint(x: imageFrame.midX, y: imageFrame.midY),
              to: CGPoint(x: imageFrame.midX + 40, y: imageFrame.midY + 20))
@@ -102,9 +112,9 @@ extension Checks {
         fieldEditor.isFieldEditor = true
         textPin.delegate = fieldEditor
         defer { textPin.delegate = nil }
-        _ = textPin.performKeyEquivalent(with: key(kVK_ANSI_4, "4"))
+        _ = textPin.performKeyEquivalent(with: key(kVK_ANSI_T, "t"))
         guard let textEditor = textPin.editor else { throw CheckFailure("贴图文字工具") }
-        try check(textEditor.tool == .text, "贴图内按数字进入文字工具")
+        try check(textEditor.tool == .text, "贴图内按 T 进入文字工具")
         textEditor.mouseDown(with: mouse(.leftMouseDown, textEditor.convert(CGPoint(x: 150, y: 120), to: nil)))
         guard let input = textEditor.subviews.compactMap({ $0 as? NSTextField }).first else {
             throw CheckFailure("直接在贴图上输入文字")
@@ -121,6 +131,76 @@ extension Checks {
         _ = textPin.performKeyEquivalent(with: key(kVK_Escape, "\u{1b}"))
         try check(textPin.editor == nil && textPin.shot.image === textShot.image,
                   "取消贴图文字保留原始图片")
+    }
+
+    private static func checkCycling(_ history: ShotHistory) async throws {
+        let shortcut = Shortcut.defaults[.paste]!
+        let ids = history.entries.map(\.id)
+        var pinned: [UUID] = []
+        func make(_ clipboard: Shot?) -> PasteSwitcher {
+            let panel = PasteSwitcher(history: history, shortcut: shortcut) {
+                if let shot = $0 { pinned.append(shot.id) }
+            }
+            panel.start { clipboard }
+            return panel
+        }
+        func modifiers(_ panel: PasteSwitcher, _ flags: NSEvent.ModifierFlags) {
+            panel.sendEvent(NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: flags,
+                                             timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                             characters: "", charactersIgnoringModifiers: "", isARepeat: false,
+                                             keyCode: UInt16(kVK_Command))!)
+        }
+        let clip = try sample()
+        let tap = make(clip)
+        modifiers(tap, [])
+        await tap.waitForSelection()
+        try check(pinned == [clip.id], "轻按 ⌘2 松开，剪贴板优先，即使图片还在解码")
+        let panel = make(clip)
+        await panel.waitForSelection()
+        try check(panel.count == 11 && panel.selectedIndex == 0, "剪贴板图片与最近十张均可选择")
+        for index in 1...12 {
+            panel.advance()
+            modifiers(panel, [.command, .shift])
+            modifiers(panel, .command)
+            try check(panel.selectedIndex == index % 11 && pinned.count == 1, "按住 ⌘ 连按 2 循环，其他修饰键变化不贴图")
+        }
+        if let view = panel.contentView { try renderIfRequested(view, name: "paste-switcher") }
+        modifiers(panel, [])
+        modifiers(panel, [])
+        await panel.waitForSelection()
+        try check(pinned == [clip.id, ids[0]] && history.entries.map(\.id) == ids, "松开只贴出当前记录，不改顺序")
+        let repeated = make(try await history.image(ids[0]))
+        repeated.advance()
+        modifiers(repeated, [])
+        await repeated.waitForSelection()
+        try check(repeated.count == 10 && pinned.last == ids[1], "跳过剪贴板重复项，保留解码时的连按")
+        let fallback = make(nil)
+        modifiers(fallback, [])
+        await fallback.waitForSelection()
+        try check(pinned.last == ids[0], "剪贴板没有图片时从最新记录开始")
+        let cancelled = make(clip)
+        cancelled.sendEvent(key(kVK_Escape, "\u{1b}", .command))
+        modifiers(cancelled, [])
+        await cancelled.waitForSelection()
+        try check(pinned.count == 4, "按住 ⌘ 时 Esc 取消，不误贴")
+        let quick = PasteSwitcher(history: history, shortcut: shortcut) {
+            if let shot = $0 { pinned.append(shot.id) }
+        }
+        let area = CGRect(x: -90000, y: -90000, width: 700, height: 450)
+        quick.present(in: area, read: { clip }, modifiers: { [] })
+        await quick.waitForSelection()
+        await Task.yield()
+        try check(pinned.count == 5 && pinned.last == clip.id && !quick.isVisible,
+                  "窗口接管焦点前已松开 ⌘ 也能贴出，轻按不留预览窗口")
+        let lostFocus = PasteSwitcher(history: history, shortcut: shortcut) {
+            if let shot = $0 { pinned.append(shot.id) }
+        }
+        lostFocus.present(in: area, read: { clip }, modifiers: { .command })
+        lostFocus.advance()
+        lostFocus.resignKey()
+        modifiers(lostFocus, [])
+        await lostFocus.waitForSelection()
+        try check(!lostFocus.isVisible && pinned.count == 5, "失焦取消，松开后不再贴图")
     }
 
     static func recentShots() async throws {
@@ -145,9 +225,21 @@ extension Checks {
         let reopened = ShotHistory(directory: folder)
         await reopened.flush()
         try check(history.entries.map(\.id) == reopened.entries.map(\.id), "重启恢复最近十张")
+        try await checkCycling(reopened)
         var outputs: [HistoryPanel.Output] = []
         let shelf = HistoryPanel(history: reopened) { outputs.append($0) }
         defer { shelf.close() }
+        func checkDigits() throws {
+            let before = shelf.selectedIndex
+            let codes = [kVK_ANSI_0, kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4,
+                         kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9]
+            for (digit, code) in codes.enumerated() {
+                try check(!shelf.handle(key(code, String(digit))) &&
+                          !shelf.handle(key(code, String(digit), .command)) && shelf.selectedIndex == before,
+                          "最近贴图不绑定数字 \(digit) 或 ⌘\(digit)")
+            }
+        }
+        try checkDigits()
         if let view = shelf.contentView { try renderIfRequested(view, name: "history") }
         _ = shelf.handle(key(kVK_RightArrow, "\u{f703}"))
         _ = shelf.handle(key(kVK_DownArrow, "\u{f701}"))
@@ -155,6 +247,11 @@ extension Checks {
         let selected = reopened.entries[6].id
         let grid = shelf.frame
         shelf.preview(selected)
+        try checkDigits()
+        shelf.sendEvent(key(kVK_DownArrow, "\u{f701}"))
+        try check(shelf.selectedIndex == 7, "大图预览向下只走一张")
+        shelf.sendEvent(key(kVK_UpArrow, "\u{f700}"))
+        try check(shelf.selectedIndex == 6, "大图预览向上只走一张")
         try check(shelf.previewing && shelf.frame.width > grid.width && outputs.isEmpty, "点击记录进入大图预览，不创建贴图")
         let preview = try await reopened.preview(reopened.entries[6])
         try check(preview.width == 640, "从本机 PNG 读取清晰预览")
@@ -194,17 +291,18 @@ extension Checks {
                   "另存使用原始 PNG，记录内容与顺序不变")
         _ = shelf.handle(copyKey)
         _ = shelf.handle(key(kVK_Escape, "\u{1b}"))
-        _ = shelf.handle(key(kVK_ANSI_E, "e"))
+        _ = shelf.handle(key(kVK_ANSI_E, "e", .command))
         await shelf.waitForSelection()
         guard outputs.count == 1, case .pin(let editing, edit: true) = outputs.removeFirst() else {
-            throw CheckFailure("Esc 取消读取后只交付 E 标注")
+            throw CheckFailure("Esc 取消读取后只交付 ⌘E 标注")
         }
-        try check(editing.id == selected, "最近贴图 E 使用当前选中项")
-        _ = shelf.handle(key(kVK_ANSI_0, "0"))
+        try check(editing.id == selected, "最近贴图 ⌘E 使用当前选中项")
+        for _ in 0..<3 { shelf.sendEvent(key(kVK_RightArrow, "\u{f703}")) }
+        shelf.sendEvent(key(kVK_ANSI_T, "t", .command))
         await shelf.waitForSelection()
-        guard case .pin(let picked, edit: false) = outputs.first else { throw CheckFailure("数字选择普通贴图") }
+        guard case .pin(let picked, edit: false) = outputs.first else { throw CheckFailure("方向键选择普通贴图") }
         try check(picked.id == inputs[1].id && picked.image.width == 640 && picked.size == sample.size,
-                  "0 键取出第十张原图及倍率")
+                  "方向键选择后 ⌘T 取出第十张原图及倍率")
         let id = inputs[1].id
         let updated = try self.sample()
         reopened.remember(Shot(updated.image, size: updated.size, id: id))

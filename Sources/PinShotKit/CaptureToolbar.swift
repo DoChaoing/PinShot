@@ -15,7 +15,7 @@ enum CaptureControl: Equatable {
         case .width(let size): (size == 2 ? "细" : size == 4 ? "中" : "粗", "", "")
         case .finish(.edit): ("独立编辑窗口", "arrow.up.forward.app", "⌘E")
         case .finish(.save): ("保存", "square.and.arrow.down", "⌘S")
-        case .finish(.pin): ("贴图", "pin", "空格 / ⌘V")
+        case .finish(.pin): ("贴图", "pin", "空格 / ⌘T")
         case .finish(.cancel): ("取消", "xmark", "Esc")
         case .finish(.copy): ("复制", "doc.on.doc", "↩")
         }
