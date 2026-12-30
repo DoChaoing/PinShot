@@ -14,10 +14,24 @@ package final class PinCollection {
         self.preferences = preferences
     }
 
-    @discardableResult package func add(_ shot: Shot, frame: CGRect) -> PinPanel {
+    private func placement(_ frame: CGRect, for shot: Shot, in bounds: CGRect) -> CGRect {
+        let copies = panels.compactMap { panel -> CGRect? in
+            guard panel.shot.id == shot.id, panel.frame.intersects(bounds) else { return nil }
+            return panel.frame.intersection(bounds)
+        }
+        return PinGeometry.staggered(frame, avoiding: copies, in: bounds)
+    }
+
+    @discardableResult package func add(_ shot: Shot, near point: CGPoint, in bounds: CGRect) -> PinPanel {
+        let frame = PinGeometry.fitted(shot.size, near: point, in: bounds)
+        return add(shot, frame: frame, in: bounds)
+    }
+
+    @discardableResult package func add(_ shot: Shot, frame: CGRect, in bounds: CGRect? = nil) -> PinPanel {
         // Read once per new window. Existing pins keep their individual levels.
         let alwaysOnTop = preferences.object(forKey: Self.alwaysOnTopKey) as? Bool ?? true
-        let panel = PinPanel(shot: shot, frame: frame, alwaysOnTop: alwaysOnTop)
+        let target = bounds.map { placement(frame, for: shot, in: $0) } ?? frame
+        let panel = PinPanel(shot: shot, frame: target, alwaysOnTop: alwaysOnTop)
         panel.onEdit = onEdit
         panel.onChange = onChange
         panel.onClose = { [weak self] closed in
@@ -63,7 +77,7 @@ package final class PinCollection {
         guard let screen = NSScreen.atPointer else { return }
         for panel in panels where !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(panel.frame) }) {
             let frame = PinGeometry.fitted(panel.frame.size, near: NSEvent.mouseLocation, in: screen.visibleFrame)
-            panel.setFrame(frame, display: true)
+            panel.setFrame(placement(frame, for: panel.shot, in: screen.visibleFrame), display: true)
         }
     }
 }

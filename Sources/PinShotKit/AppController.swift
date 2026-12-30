@@ -154,13 +154,13 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
             guard let self else { return }
             if let pin, pins.panels.contains(where: { $0 === pin }) {
                 pin.replace(with: result, visible: visible)
-            } else if let sourceFrame, NSScreen.screens.contains(where: { $0.frame.intersects(sourceFrame) }) {
+            } else if let sourceFrame, let screen = NSScreen.screens.first(where: { $0.frame.intersects(sourceFrame) }) {
                 let frame = CGRect(x: sourceFrame.minX + visible.minX, y: sourceFrame.maxY - visible.maxY,
                                    width: result.size.width, height: result.size.height)
-                pins.add(result, frame: frame)
+                pins.add(result, frame: frame, in: screen.visibleFrame)
                 history.remember(result)
             } else if let screen = NSScreen.atPointer {
-                pins.add(result, frame: PinGeometry.fitted(result.size, near: NSEvent.mouseLocation, in: screen.visibleFrame))
+                pins.add(result, near: NSEvent.mouseLocation, in: screen.visibleFrame)
                 history.remember(result)
             }
         }
@@ -187,8 +187,7 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
             case .copy(let png): ImageActions.copy(png)
             case .save(let png): ImageActions.save(png)
             case .pin(let image, let edit):
-                let frame = PinGeometry.fitted(image.size, near: point, in: screen.visibleFrame)
-                let pin = self?.pins.add(image, frame: frame)
+                let pin = self?.pins.add(image, near: point, in: screen.visibleFrame)
                 if edit { pin?.beginEditing() }
             }
         }
@@ -240,7 +239,7 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
                     guard let self else { return }
                     switcher = nil
                     guard let shot else { return }
-                    pins.add(shot, frame: PinGeometry.fitted(shot.size, near: location, in: screen.visibleFrame))
+                    pins.add(shot, near: location, in: screen.visibleFrame)
                     if !history.entries.contains(where: { $0.id == shot.id }) { history.remember(shot) }
                 }
                 switcher = panel
@@ -258,8 +257,7 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
                     let shot: Shot
                     if let pending { shot = try await pending.value }
                     else { shot = try await ImageActions.paste() }
-                    let frame = PinGeometry.fitted(shot.size, near: location, in: screen.visibleFrame)
-                    pins.add(shot, frame: frame)
+                    pins.add(shot, near: location, in: screen.visibleFrame)
                     if !history.entries.contains(where: { $0.id == shot.id }) { history.remember(shot) }
                 } catch ShotError.clipboardEmpty {
                     if history.enabled && (!history.entries.isEmpty || history.busy) {

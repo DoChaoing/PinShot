@@ -174,6 +174,52 @@ package enum PinGeometry {
                       width: width, height: height).contained(in: bounds)
     }
 
+    /// Keep the old copies where the user put them. In AppKit coordinates a
+    /// normal cascade moves right and down, leaving the top and left exposed.
+    package static func staggered(_ frame: CGRect, avoiding copies: [CGRect], in bounds: CGRect) -> CGRect {
+        // At the far edge of a negative-origin display, subtracting and adding
+        // a fractional width can put maxX a fraction of a pixel outside.
+        guard !copies.isEmpty, frame.width <= bounds.width, frame.height <= bounds.height,
+              bounds.insetBy(dx: -0.001, dy: -0.001).contains(frame) else { return frame }
+        let step: CGFloat = 36
+        // Measure the widest exposed edge, including when an older copy was
+        // zoomed out and would be completely covered by the new one.
+        func clearance(_ rect: CGRect) -> CGFloat {
+            copies.reduce(CGFloat.infinity) { minimum, old in
+                guard rect.intersects(old) else { return minimum }
+                return min(minimum, max(rect.minX - old.minX, old.maxX - rect.maxX,
+                                        rect.minY - old.minY, old.maxY - rect.maxY))
+            }
+        }
+        var best = frame
+        var space = clearance(frame)
+        // Window origins and dimensions may have rounded to whole points.
+        guard space < step - 1 else { return frame }
+        let dx = bounds.maxX - frame.maxX >= step ? step : -step
+        let dy = frame.minY - bounds.minY >= step ? -step : step
+        for (x, y) in [(dx, dy), (-dx, -dy), (dx, -dy), (-dx, dy)] {
+            var candidate = frame
+            while true {
+                let next = candidate.offsetBy(dx: x, dy: y).contained(in: bounds)
+                if next.origin == candidate.origin { break }
+                candidate = next
+                let gap = clearance(next)
+                if gap >= step - 1 { return next }
+                if gap > space { best = next; space = gap }
+            }
+        }
+        // After the diagonal slots fill up, try the remaining space in rows.
+        for y in stride(from: bounds.maxY - frame.height, through: bounds.minY, by: -step) {
+            for x in stride(from: bounds.minX, through: bounds.maxX - frame.width, by: step) {
+                let candidate = CGRect(origin: CGPoint(x: x, y: y), size: frame.size)
+                let gap = clearance(candidate)
+                if gap >= step - 1 { return candidate }
+                if gap > space { best = candidate; space = gap }
+            }
+        }
+        return best
+    }
+
     static func minimumScale(for size: CGSize) -> CGFloat {
         let longSide = max(size.width, size.height)
         // Leave room for the hover buttons and zoom badge. A very thin strip

@@ -159,7 +159,65 @@ extension Checks {
         pins.toggle()
         pins.closeAll()
         try check(pins.panels.isEmpty && !pins.hidden, "关闭已隐藏的全部贴图")
+        try repeatedPins(shot)
         try pinLevels(shot: shot, frame: frame)
+    }
+
+    private static func repeatedPins(_ shot: Shot) throws {
+        let bounds = CGRect(x: -90000, y: -90000, width: 1440, height: 900)
+        let point = CGPoint(x: bounds.midX, y: bounds.midY)
+        let base = PinGeometry.fitted(shot.size, near: point, in: bounds)
+        let pins = PinCollection()
+        defer { pins.closeAll() }
+        let first = pins.add(shot, near: point, in: bounds)
+        let second = pins.add(shot, near: point, in: bounds)
+        let third = pins.add(shot, near: point, in: bounds)
+        try check(first.frame == base && second.frame == base.offsetBy(dx: 36, dy: -36) &&
+                  third.frame == base.offsetBy(dx: 72, dy: -72), "重复贴图依次向右下错开，原窗口保持不动")
+        try check(pins.panels.allSatisfy { $0.shot.id == shot.id && $0.shot.image === shot.image && $0.scale == 1 },
+                  "错开仅改变位置，保留图片、记录标识和倍率")
+        second.close()
+        let decoded = Shot(try Shot.decode(shot.png()).image, size: shot.size, id: shot.id)
+        let again = pins.add(decoded, near: point, in: bounds)
+        try check(again.frame == base.offsetBy(dx: 36, dy: -36), "历史重解码后仍识别同一张图，复用空位")
+        first.setFrameOrigin(bounds.origin)
+        let returned = pins.add(shot, near: point, in: bounds)
+        try check(returned.frame == base && first.frame.origin == bounds.origin, "拖走旧图后原位置可再次使用")
+        let other = pins.add(Shot(shot.image, size: shot.size), near: point, in: bounds)
+        try check(other.frame == base, "不同记录保持原定位")
+        let secondScreen = bounds.offsetBy(dx: -bounds.width, dy: 0)
+        let another = pins.add(shot, near: CGPoint(x: secondScreen.midX, y: secondScreen.midY), in: secondScreen)
+        try check(another.frame == base.offsetBy(dx: -bounds.width, dy: 0), "另一块屏幕上的副本不影响落点")
+        pins.toggle()
+        let visible = pins.add(shot, near: point, in: bounds)
+        try check(visible.frame != base && !returned.isVisible && visible.isVisible, "隐藏的同图保留位置，新增时不唤醒")
+
+        let large = CGSize(width: 3600, height: 2250)
+        for x in [bounds.minX, bounds.maxX] {
+            for y in [bounds.minY, bounds.maxY] {
+                let start = PinGeometry.fitted(large, near: CGPoint(x: x, y: y), in: bounds)
+                var occupied = [start]
+                for _ in 1..<12 {
+                    let next = PinGeometry.staggered(start, avoiding: occupied, in: bounds)
+                    try check(bounds.contains(next) && next.size == start.size &&
+                              occupied.allSatisfy { max(abs($0.minX - next.minX), abs($0.minY - next.minY)) >= 35 },
+                              "屏幕角落连续贴大图仍在可见范围内并有独立落点")
+                    occupied.append(next)
+                }
+            }
+        }
+        let reduced = base.insetBy(dx: 150, dy: 100)
+        let shifted = PinGeometry.staggered(base, avoiding: [reduced], in: bounds)
+        try check(!shifted.contains(reduced) && shifted.size == base.size && bounds.contains(shifted),
+                  "新贴图不完全遮住已经缩小的旧图")
+        let left = CGRect(x: -2230, y: 37, width: 1591, height: 937)
+        let edge = CGPoint(x: left.maxX, y: left.maxY)
+        try check((10...1600).allSatisfy { i in
+            let size = CGSize(width: CGFloat(i) * 0.8, height: CGFloat(i) * 0.6)
+            let original = PinGeometry.fitted(size, near: edge, in: left)
+            let next = PinGeometry.staggered(original, avoiding: [original], in: left)
+            return next.minX < original.minX && next.minY < original.minY
+        }, "负坐标副屏右上角的小数尺寸不会跳过错位")
     }
 
     private static func pinLevels(shot: Shot, frame: CGRect) throws {
