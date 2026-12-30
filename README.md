@@ -4,7 +4,7 @@ PinShot 是一款原生 macOS 菜单栏截图与贴图工具。按 **⌘1** 框�
 
 应用使用 Swift、AppKit、SwiftUI 和系统框架实现，全程离线运行，无第三方依赖。预编译版适用于 **Apple Silicon（arm64）和 macOS 14 或更高版本**。
 
-> **[0.6.5 更新](https://github.com/DoChaoing/PinShot/releases/tag/v0.6.5)**：在同一位置重复贴出同一张图，新窗口会自动错开，方便找到和拖动每一张。靠近屏幕边缘时自动换方向，已有贴图保持原位。
+> **[0.6.6 更新](https://github.com/DoChaoing/PinShot/releases/tag/v0.6.6)**：运行中的 PinShot 会检测原路径上的新版，验证签名后在空闲时自动重启。首次从 0.6.5 或更早版本升级，仍需重启一次，见下方命令。
 
 ![按住 Command 连按 2 快速切换](Docs/paste-switcher.png)
 
@@ -25,10 +25,18 @@ open /Applications/PinShot.app
 
 **首次打开：** 自 0.6.2 起使用固定自签名，未做 Developer ID 签名或 Apple 公证。macOS 可能拦截启动。确认下载来源可信后，可在「系统设置 → 隐私与安全性」查看本次拦截提示，无需安装证书。建议从安装后的固定路径设置录屏权限和登录项。**从 0.6.1 或更早版本升级后，可能需要[重新授权录屏](#启动与授权)。**
 
-升级或卸载前请先保存贴图并退出 PinShot。最近贴图已写入本机，退出不会清空；未完成的编辑会丢失。
+**从 0.6.5 或更早版本升级：** 旧进程不会自动重启。请先保存未完成的编辑和需要保留的贴图。以下命令会退出旧进程、升级并打开新版：
 
-- 升级：先运行 `brew update`，再运行 `brew upgrade --cask dochaoing/tap/pinshot`
-- 卸载：`brew uninstall --cask pinshot`
+```sh
+brew update &&
+osascript -e 'if application id "local.pinshot.mac" is running then tell application id "local.pinshot.mac" to quit' &&
+brew upgrade --cask dochaoing/tap/pinshot &&
+open /Applications/PinShot.app
+```
+
+**运行 0.6.6 或更高版本后：** 执行 `brew update` 和 `brew upgrade --cask dochaoing/tap/pinshot` 即可。手动替换原路径的应用也生效。PinShot 只在本机检测应用文件变化，不联网检查或下载更新。构建号更高且符合当前签名要求时，先启动新版，再退出旧进程。未运行的 PinShot 不会因升级自行启动。
+
+截图、复制或保存期间会等操作完成。贴图（包括已隐藏的贴图）、编辑器、最近贴图或设置窗口仍打开时，菜单栏会提示等待重启。保存所需内容并关闭这些窗口后会自动切换，最近记录不受影响。卸载前请先保存并退出，再执行 `brew uninstall --cask pinshot`。
 
 ## 启动与授权
 

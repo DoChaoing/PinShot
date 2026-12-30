@@ -424,7 +424,8 @@ extension Checks {
     }
 
     static func menus() throws {
-        let controller = AppController()
+        let pins = PinCollection()
+        let controller = AppController(pins: pins)
         let menu = NSMenu()
         controller.menuNeedsUpdate(menu)
         try check(menu.item(withTitle: "区域截图")?.isEnabled == true, "菜单栏有截图入口")
@@ -437,6 +438,20 @@ extension Checks {
             try check(paste?.keyEquivalentModifierMask == binding.flags, "菜单显示当前方案的修饰键")
         }
         try check(menu.item(withTitle: "隐藏全部贴图")?.isEnabled == false, "无贴图时停用显隐")
+        try check(controller.readyForUpdate, "空闲时允许切换新版")
+        controller.menuWillOpen(menu)
+        try check(!controller.readyForUpdate, "打开菜单时暂缓重启")
+        controller.menuDidClose(menu)
+        let shot = try gradient(size: CGSize(width: 320, height: 240))
+        let pin = pins.add(shot, frame: CGRect(x: -90000, y: -90000, width: 320, height: 240))
+        defer { pins.closeAll() }
+        try check(!controller.readyForUpdate, "保留仍在使用的贴图")
+        pin.beginEditing()
+        try check(!controller.readyForUpdate, "标注期间不能自动重启")
+        pins.toggle()
+        try check(!controller.readyForUpdate, "隐藏贴图也阻止自动重启")
+        pin.close()
+        try check(controller.readyForUpdate, "关闭所有窗口后允许重启")
     }
 
     // Optional local previews rasterize only an app-owned view containing synthetic data.

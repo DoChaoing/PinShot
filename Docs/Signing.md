@@ -12,11 +12,16 @@ macOS 通过代码的指定要求（Designated Requirement，DR）识别已授�
 
 ```sh
 ./Scripts/check-signing.sh
+./Scripts/build.sh
+swift Scripts/Smoke.swift
+swift Scripts/CheckUpgrade.swift ffe3f91de5da641ff86fb9726f84b404796f227d
 swift run -c release PinShotChecks
 ./Scripts/build.sh --versioned --self-signed
 version="$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)"
 archive="dist/$version/PinShot-$version-arm64.zip"
 ```
+
+`CheckUpgrade.swift` 只在 `dist/Development.noindex` 的临时目录中签名、启动和替换开发版副本。它模拟安装路径暂时消失、降级、签名不符以及同一签名下的构建号递增，核对旧进程退出并且新版以菜单栏模式运行。运行中的正式版不参与测试。
 
 **仅当最新公开版为 0.6.1**，使用以下命令打包和复核。脚本只接受已知 SHA-256 的原始 0.6.1 归档作为迁移起点。发布说明中应提醒用户首次升级可能需要[重新授权录屏](../README.md#启动与授权)。
 

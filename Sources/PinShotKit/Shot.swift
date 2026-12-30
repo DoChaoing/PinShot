@@ -161,6 +161,7 @@ enum ImageActions {
     private static var pending = 0
     private static var terminating = false
     private static var encoding: (change: Int, shot: Shot)?
+    static var busy: Bool { pending > 0 || terminating || history?.busy == true }
 
     static func shouldTerminate() -> NSApplication.TerminateReply {
         if let history, history.busy { write { await history.flush() } }

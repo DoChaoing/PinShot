@@ -16,6 +16,10 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
     private var shelf: HistoryPanel?
     private var switcher: PasteSwitcher?
     private var pendingCopy: Task<Shot, Error>?
+    private var updates: UpdateMonitor?
+    private var restarting = false
+    private var openingImages = 0
+    private var trackingMenu = false
 
     package init(pins: PinCollection = PinCollection()) {
         self.pins = pins
@@ -53,11 +57,58 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
         pins.onEdit = { [weak self] panel in
             self?.edit(panel.shot, pin: panel)
         }
-        keys.start { [weak self] command in self?.perform(command) }
+        startShortcuts()
+        updates = UpdateMonitor()
+        updates?.canRestart = { [weak self] in self?.readyForUpdate == true }
+        updates?.restart = { [weak self] url in self?.restart(at: url) }
         menuNeedsUpdate(menu)
     }
 
+    private func startShortcuts() {
+        keys.start { [weak self] command in self?.perform(command) }
+    }
+
+    // Even hidden pins can be the only copy if history is off or was cleared.
+    package var readyForUpdate: Bool {
+        !restarting && !trackingMenu && !capturing && overlay == nil && pendingCopy == nil &&
+        openingImages == 0 && switcher == nil && shelf?.isVisible != true && editors.isEmpty &&
+        pins.panels.isEmpty && keys.recording == nil && NSApp.modalWindow == nil &&
+        !NSApp.windows.contains { $0 is SettingsWindow && $0.isVisible } && !ImageActions.busy
+    }
+
+    private func restart(at url: URL) {
+        guard readyForUpdate else { return }
+        restarting = true
+        keys.stop()
+        statusItem?.button?.isEnabled = false
+        Task {
+            // A normal open would send a reopen event to this old process.
+            let config = NSWorkspace.OpenConfiguration()
+            config.createsNewApplicationInstance = true
+            config.activates = false
+            config.addsToRecentItems = false
+            let app = try? await NSWorkspace.shared.openApplication(at: url, configuration: config)
+            if let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+               app.bundleURL?.standardizedFileURL == url, app.bundleIdentifier == Bundle.main.bundleIdentifier {
+                for _ in 0..<100 where !app.isFinishedLaunching && !app.isTerminated {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                if app.isFinishedLaunching && !app.isTerminated {
+                    NSApp.terminate(nil)
+                    return
+                }
+            }
+            restarting = false
+            statusItem?.button?.isEnabled = true
+            startShortcuts()
+            Feedback.show("新版启动失败，已保留当前版本", symbol: "exclamationmark.triangle")
+        }
+    }
+
     package func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // `brew upgrade && open ...` can reach the old process while the new
+        // signature is being checked. Don't open a window that delays restart.
+        if restarting || updates?.checking == true || updates?.pending == true { return false }
         openSettings()
         return true
     }
@@ -73,6 +124,7 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
     }
 
     package func applicationWillTerminate(_ notification: Notification) {
+        updates?.stop()
         switcher?.cancelOperation(nil)
         if let monitor { NSEvent.removeMonitor(monitor) }
         keys.stop()
@@ -81,6 +133,9 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
     package func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         ImageActions.shouldTerminate()
     }
+
+    package func menuWillOpen(_ menu: NSMenu) { trackingMenu = true }
+    package func menuDidClose(_ menu: NSMenu) { trackingMenu = false }
 
     package func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
@@ -96,6 +151,10 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
         let available = !capturing && overlay == nil && NSApp.modalWindow == nil
         let count = pins.panels.count
         menu.addItem(.sectionHeader(title: "PinShot"))
+        if updates?.pending == true {
+            let title = count > 0 ? "新版已安装，关闭贴图和窗口后自动重启" : "新版已安装，空闲后自动重启"
+            menu.addItem(.sectionHeader(title: title))
+        }
         add("区域截图", "viewfinder", #selector(capture), command: .capture, enabled: available)
         add("剪贴板贴图", "pin", #selector(paste), command: .paste, enabled: available)
         add("最近贴图…", "clock.arrow.circlepath", #selector(recent), command: .history, enabled: available)
@@ -123,7 +182,7 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
     @objc private func toggle() { perform(.toggle) }
     @objc private func bringPinsForward() { pins.bringForward() }
     @objc private func openSettings() {
-        guard overlay == nil, !capturing else { return }
+        guard !restarting, overlay == nil, !capturing else { return }
         settings.present()
     }
     @objc private func quit() { NSApp.terminate(nil) }
@@ -135,7 +194,9 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
         panel.title = "选择图片"
         panel.prompt = "编辑"
         guard panel.runModal() == .OK, let url = panel.url, url.isFileURL else { return }
+        openingImages += 1
         Task {
+            defer { openingImages -= 1 }
             do {
                 let shot = try await Task.detached(priority: .userInitiated) {
                     try Shot.decode(Data(contentsOf: url, options: .mappedIfSafe))
@@ -196,6 +257,7 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
     }
 
     private func perform(_ command: Command, fromMenu: Bool = false) {
+        guard !restarting else { return }
         if let switcher {
             if command == .paste && !fromMenu { switcher.advance(); return }
             switcher.cancelOperation(nil)
@@ -287,7 +349,7 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
                 switch action {
                 case .copy:
                     ImageActions.copy(result)
-                case .save: Task { ImageActions.save(result) }
+                case .save: ImageActions.save(result)
                 case .pin, .edit:
                     let source = edits.source.image
                     let geometry = CaptureGeometry(screen: frame, pixels: CGSize(width: source.width, height: source.height))
