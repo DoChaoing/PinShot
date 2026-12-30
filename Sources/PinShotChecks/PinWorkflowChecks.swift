@@ -153,6 +153,26 @@ extension Checks {
         _ = shelf.handle(key(kVK_DownArrow, "\u{f701}"))
         try check(shelf.selectedIndex == 6, "键盘选择下一行")
         let selected = reopened.entries[6].id
+        let grid = shelf.frame
+        shelf.preview(selected)
+        try check(shelf.previewing && shelf.frame.width > grid.width && outputs.isEmpty, "点击记录进入大图预览，不创建贴图")
+        let preview = try await reopened.preview(reopened.entries[6])
+        try check(preview.width == 640, "从本机 PNG 读取清晰预览")
+        if let view = shelf.contentView { try renderIfRequested(view, name: "history-preview") }
+        shelf.sendEvent(key(kVK_RightArrow, "\u{f703}"))
+        try check(shelf.previewing && shelf.selectedIndex == 7, "预览向右切换")
+        shelf.sendEvent(key(kVK_LeftArrow, "\u{f702}"))
+        shelf.sendEvent(key(kVK_Escape, "\u{1b}"))
+        try check(!shelf.previewing && shelf.frame == grid && shelf.selectedIndex == 6 && outputs.isEmpty,
+                  "预览向左切换，Esc 恢复列表和选择")
+        shelf.sendEvent(key(kVK_Space, " "))
+        try check(shelf.previewing && outputs.isEmpty, "空格预览")
+        shelf.sendEvent(key(kVK_Return, "\r"))
+        await shelf.waitForSelection()
+        guard case .pin(let pinned, edit: false) = outputs.first else { throw CheckFailure("预览回车贴图") }
+        try check(pinned.id == selected && !shelf.previewing, "回车贴出正在预览的图片")
+        outputs.removeAll()
+        shelf.preview(selected)
         let original = try Data(contentsOf: folder.appending(path: selected.uuidString + ".png"))
         let copyKey = key(kVK_ANSI_C, "c", .command)
         try check(!shelf.handle(key(kVK_ANSI_V, "v", .command)) &&
@@ -203,9 +223,14 @@ extension Checks {
         for _ in 0..<4 { _ = shelf.handle(key(kVK_RightArrow, "\u{f703}")) }
         _ = shelf.handle(key(kVK_DownArrow, "\u{f701}"))
         try check(shelf.selectedIndex == 8, "向下移动到未填满的末行")
+        shelf.preview(reopened.entries[8].id)
+        _ = shelf.handle(key(kVK_RightArrow, "\u{f703}"))
+        try check(shelf.selectedIndex == 8, "预览最后一张时向右停在末尾")
         _ = shelf.handle(key(kVK_ForwardDelete, "\u{f728}"))
         await reopened.flush()
-        try check(shelf.selectedIndex == 7 && reopened.entries.count == 8, "删除末条后选中前一张")
+        try check(shelf.previewing && shelf.selectedIndex == 7 && reopened.entries.count == 8, "删除末条后继续预览前一张")
+        _ = shelf.handle(key(kVK_Space, " "))
+        try check(!shelf.previewing && shelf.selectedIndex == 7, "空格返回列表时保留选择")
         outputs.removeAll()
         reopened.remember(sample)
         _ = shelf.handle(copyKey)

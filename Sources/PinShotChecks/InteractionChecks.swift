@@ -230,7 +230,16 @@ extension Checks {
     static func shortcuts() async throws {
         try check(Shortcut.defaults[.capture]?.label == "⌘1", "默认截图键")
         try check(Shortcut.defaults[.paste]?.label == "⌘2", "默认贴图键")
-        try check(Shortcut.defaults[.history]?.label == "⇧⌘A", "默认最近贴图键")
+        try check(Shortcut.defaults[.history]?.label == "⌘3", "默认最近贴图键")
+        var prior = Shortcut.defaults
+        prior[.history] = Shortcut.shifted[.history]
+        let previousData = try JSONEncoder().encode(prior)
+        try check(Shortcut.load(previousData, legacy: false, migrateHistory: true) == Shortcut.defaults &&
+                  Shortcut.load(previousData, legacy: false) == prior, "仅迁移旧版默认方案，保留重新录制的 ⇧⌘A")
+        for scheme in [Shortcut.shifted, prior.filter { $0.key != .history }] {
+            let data = try JSONEncoder().encode(scheme)
+            try check(Shortcut.load(data, legacy: false, migrateHistory: true) == scheme, "保留单手方案或已清除的最近贴图快捷键")
+        }
         try check(Shortcut.defaults[.toggle]?.label == "⇧⌘X", "默认显隐键")
         try check(Shortcut.shifted[.paste]?.label == "⇧⌘2" && Shortcut.shifted[.capture]?.label == "⇧⌘1", "单手三键方案")
         try check(Shortcut(kVK_ANSI_V, flags: .command) == nil, "不拦截正常粘贴")

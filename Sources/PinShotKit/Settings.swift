@@ -102,7 +102,7 @@ private struct SettingsView: View {
     @StateObject private var page: SettingsPage
     @Environment(\.colorScheme) private var appearance
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.2" }
+    private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.3" }
 
     init(keys: HotKeys, login: LoginItem, history: ShotHistory, preferences: Bool = false) {
         _keys = ObservedObject(wrappedValue: keys)
@@ -178,7 +178,7 @@ private struct SettingsView: View {
                     heading("全局快捷键", symbol: "keyboard", tint: .blue)
                     Spacer()
                     Menu {
-                        Button("两键 · ⌘1 / ⌘2（默认）") { keys.apply(Shortcut.defaults) }
+                        Button("两键 · ⌘1 / ⌘2 / ⌘3（默认）") { keys.apply(Shortcut.defaults) }
                         Button("单手 · ⌘⇧1 / ⌘⇧2（避开标签切换）") { keys.apply(Shortcut.shifted) }
                     } label: {
                         Text(keys.shortcuts == Shortcut.defaults ? "两键方案" : keys.shortcuts == Shortcut.shifted ? "单手方案" : "自定义")
@@ -200,7 +200,7 @@ private struct SettingsView: View {
                     } else if keys.recording != nil {
                         Text("按下新组合键，Esc 取消，⌫ 清除。").foregroundStyle(.tint)
                     } else {
-                        Text(keys.shortcuts == Shortcut.defaults ? "两键方案占用 ⌘1 和 ⌘2，可能影响浏览器切换标签页；可在右侧菜单换为单手方案。" :
+                        Text(keys.shortcuts == Shortcut.defaults ? "⌘1、⌘2、⌘3 可能影响浏览器切换标签页，可在右侧菜单换为单手方案。" :
                               "点按一行即可修改。⌘ Command    ⇧ Shift    ⌥ Option    ⌃ Control")
                     }
                 }
@@ -384,7 +384,7 @@ private struct ShortcutRow: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hover.active)
         .accessibilityLabel("修改\(command.title)快捷键")
         .accessibilityValue(keys.shortcuts[command]?.label ?? "未设置")
-        .help(command == .history ? "点击后录制快捷键，Esc 取消，⌫ 清除。⇧⌘A 可能被 Finder 用于打开「应用程序」，可按需换键。" :
+        .help(command == .history ? "点击后录制快捷键，Esc 取消，⌫ 清除。默认 ⌘3 打开最近贴图，空格预览，左右键切换。" :
               "点击后录制快捷键，Esc 取消，⌫ 清除")
     }
 }

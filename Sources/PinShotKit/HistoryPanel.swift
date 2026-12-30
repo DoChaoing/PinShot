@@ -33,6 +33,7 @@ private final class ShelfSelection: ObservableObject {
     @Published private var id: UUID?
     @Published var confirmClear = false
     @Published var loading = false
+    @Published var previewing = false
     private var pointer = NSEvent.mouseLocation
 
     func index(in history: ShotHistory) -> Int {
@@ -48,7 +49,7 @@ private final class ShelfSelection: ObservableObject {
     func hover(_ id: UUID) {
         // Opening under a stationary pointer or moving a card during a write
         // must not override the keyboard selection.
-        guard !loading, !confirmClear, pointer != NSEvent.mouseLocation else { return }
+        guard !previewing, !loading, !confirmClear, pointer != NSEvent.mouseLocation else { return }
         select(id)
     }
 }
@@ -67,6 +68,9 @@ package final class HistoryPanel: NSPanel {
     private let selection = ShelfSelection()
     private let pick: (Output) -> Void
     private var load: Task<Void, Never>?
+    private var gridFrame: CGRect?
+    private var availableFrame: CGRect?
+    package var previewing: Bool { selection.previewing }
     package override var canBecomeKey: Bool { true }
     package var selectedIndex: Int { selection.index(in: history) }
     package func waitForSelection() async { await load?.value }
@@ -85,9 +89,12 @@ package final class HistoryPanel: NSPanel {
         level = .popUpMenu
         collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
         animationBehavior = .none
-        contentView = NSHostingView(rootView: HistoryShelf(history: history, selection: selection,
+        let host = NSHostingView(rootView: HistoryShelf(history: history, selection: selection,
+            preview: { [weak self] id in self?.preview(id) },
             choose: { [weak self] id, action in self?.choose(id, action) },
             remove: { [weak self] id in self?.remove(id) }, dismiss: { [weak self] in self?.orderOut(nil) }))
+        host.sizingOptions = []
+        contentView = host
         setContentSize(rect.size)
     }
 
@@ -95,6 +102,7 @@ package final class HistoryPanel: NSPanel {
         selection.select(nil)
         selection.confirmClear = false
         let safe = screen.insetBy(dx: 8, dy: 8)
+        availableFrame = safe
         let size = CGSize(width: min(750, safe.width), height: min(405, safe.height))
         setFrame(CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2,
                         width: size.width, height: size.height).contained(in: safe), display: true)
@@ -119,6 +127,27 @@ package final class HistoryPanel: NSPanel {
         load = nil
         selection.loading = false
         super.orderOut(sender)
+        preview(nil)
+    }
+
+    package func preview(_ id: UUID?) {
+        guard !selection.loading, !selection.confirmClear else { return }
+        if let id {
+            guard history.entries.contains(where: { $0.id == id }) else { return }
+            selection.select(id)
+            guard !previewing else { return }
+            gridFrame = frame
+            selection.previewing = true
+            let bounds = availableFrame ?? frame.insetBy(dx: -125, dy: -140)
+            let width = min(1000, bounds.width), height = min(685, bounds.height)
+            setFrame(CGRect(x: frame.midX - width / 2, y: frame.midY - height / 2,
+                            width: width, height: height).contained(in: bounds), display: true)
+        } else if let gridFrame {
+            selection.select(history.entries.isEmpty ? nil : history.entries[selectedIndex].id)
+            selection.previewing = false
+            self.gridFrame = nil
+            setFrame(gridFrame, display: true)
+        }
     }
 
     private func remove(_ id: UUID) {
@@ -126,6 +155,7 @@ package final class HistoryPanel: NSPanel {
         guard !selection.confirmClear, load == nil, let index = entries.firstIndex(where: { $0.id == id }) else { return }
         if selectedIndex == index {
             let next = index + 1 < entries.count ? index + 1 : index - 1
+            if next < 0 { preview(nil) }
             selection.select(next >= 0 ? entries[next].id : nil)
         }
         history.remove(id)
@@ -172,7 +202,9 @@ package final class HistoryPanel: NSPanel {
         let n = entries.count
         let code = Int(event.keyCode)
         if flags.isEmpty, code == kVK_Escape {
-            if selection.confirmClear { selection.confirmClear = false } else { orderOut(nil) }
+            if selection.confirmClear { selection.confirmClear = false }
+            else if previewing && !selection.loading { preview(nil) }
+            else { orderOut(nil) }
             return true
         }
         guard !selection.confirmClear, n > 0, !selection.loading else { return false }
@@ -192,7 +224,8 @@ package final class HistoryPanel: NSPanel {
         case kVK_RightArrow: selection.select(entries[min(n - 1, index + 1)].id)
         case kVK_UpArrow: if index >= 5 { selection.select(entries[index - 5].id) }
         case kVK_DownArrow: if index < 5 && n > 5 { selection.select(entries[min(index + 5, n - 1)].id) }
-        case kVK_Return, kVK_ANSI_KeypadEnter, kVK_Space: choose(id, .pin)
+        case kVK_Space: if !event.isARepeat { preview(previewing ? nil : id) }
+        case kVK_Return, kVK_ANSI_KeypadEnter: choose(id, .pin)
         case kVK_ANSI_E: choose(id, .edit)
         case kVK_Delete, kVK_ForwardDelete: if !event.isARepeat { remove(id) }
         default:
@@ -207,6 +240,7 @@ package final class HistoryPanel: NSPanel {
 private struct HistoryShelf: View {
     @ObservedObject var history: ShotHistory
     @ObservedObject var selection: ShelfSelection
+    let preview: (UUID?) -> Void
     let choose: (UUID, ShelfAction) -> Void
     let remove: (UUID) -> Void
     let dismiss: () -> Void
@@ -218,14 +252,29 @@ private struct HistoryShelf: View {
         let now = Date()
         return VStack(spacing: 14) {
             HStack(spacing: 9) {
-                Image(systemName: "clock.arrow.circlepath").font(.system(size: 18, weight: .semibold)).foregroundStyle(accent)
-                Text("最近贴图").font(.system(size: 17, weight: .semibold))
-                Text("\(history.entries.count) / 10").font(.system(size: 12, weight: .medium, design: .rounded))
+                if selection.previewing {
+                    Button { preview(nil) } label: { Label("返回列表", systemImage: "chevron.left") }
+                        .foregroundStyle(accent).help("返回列表 Esc")
+                } else {
+                    Image(systemName: "clock.arrow.circlepath").font(.system(size: 18, weight: .semibold)).foregroundStyle(accent)
+                    Text("最近贴图").font(.system(size: 17, weight: .semibold))
+                }
+                Text(selection.previewing ? "\(current + 1) / \(history.entries.count)" : "\(history.entries.count) / 10")
+                    .font(.system(size: 12, weight: .medium, design: .rounded))
                     .foregroundStyle(accent).padding(.horizontal, 8).padding(.vertical, 3)
                     .background(accent.opacity(0.12), in: Capsule())
                 if history.busy || selection.loading { ProgressView().controlSize(.small) }
                 Spacer()
-                if selection.confirmClear {
+                if selection.previewing, !history.entries.isEmpty {
+                    let item = history.entries[current]
+                    Text(verbatim: "\(item.width) × \(item.height)  ·  \(ShelfClock.stamp(item.date))")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                    Spacer()
+                    Button { choose(item.id, .copy) } label: { Label("复制", systemImage: "doc.on.doc") }
+                    Button { choose(item.id, .pin) } label: { Label("贴图", systemImage: "pin.fill") }
+                        .padding(.horizontal, 12).frame(height: 26).foregroundStyle(.black)
+                        .background(accent, in: Capsule())
+                } else if selection.confirmClear {
                     Text("删除本机全部记录？").font(.system(size: 12.5, weight: .medium)).foregroundStyle(.orange)
                     Button("取消") { selection.confirmClear = false }
                         .padding(.horizontal, 9).frame(height: 24)
@@ -237,7 +286,7 @@ private struct HistoryShelf: View {
                     Button("清空记录") { selection.confirmClear = true }.foregroundStyle(.secondary).disabled(selection.loading)
                 }
                 Button(action: dismiss) { Image(systemName: "xmark.circle.fill").font(.system(size: 19)) }
-                    .foregroundStyle(.secondary).help("关闭 Esc")
+                    .foregroundStyle(.secondary).help("关闭最近贴图")
                     .accessibilityLabel("关闭最近贴图")
             }
             .buttonStyle(.plain).frame(height: 26)
@@ -254,6 +303,15 @@ private struct HistoryShelf: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if selection.previewing {
+                let item = history.entries[current]
+                HStack(spacing: 12) {
+                    step(-1)
+                    HistoryPreview(history: history, item: item)
+                        .id(item.id)
+                    step(1)
+                }
+                .disabled(selection.loading)
             } else {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 30), spacing: 10), count: 5), spacing: 12) {
                     ForEach(Array(history.entries.enumerated()), id: \.element.id) { index, item in
@@ -271,7 +329,8 @@ private struct HistoryShelf: View {
                     Text(selection.confirmClear ? "Esc  取消清空" : "Esc  关闭")
                 }
                 else {
-                    Text("方向键  选择")
+                    Text(selection.previewing ? "← →  切换" : "方向键  选择")
+                    Text(selection.previewing ? "Esc  返回" : "点击或空格  预览")
                     Text("1–9 / 0 或 ↩  贴图")
                     Text("⌘C  复制")
                     Text("⌘S  另存")
@@ -290,12 +349,27 @@ private struct HistoryShelf: View {
         .clipShape(RoundedRectangle(cornerRadius: 22))
         .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(.white.opacity(0.18), lineWidth: 1))
         .environment(\.colorScheme, .dark)
+        .onChange(of: history.entries.isEmpty) { _, empty in if empty { preview(nil) } }
+    }
+
+    private func step(_ offset: Int) -> some View {
+        let target = current + offset
+        let available = history.entries.indices.contains(target)
+        return Button {
+            if history.entries.indices.contains(target) { preview(history.entries[target].id) }
+        } label: {
+            Image(systemName: offset < 0 ? "chevron.left" : "chevron.right")
+                .font(.system(size: 19, weight: .medium))
+                .frame(width: 38, height: 38).background(.white.opacity(0.1), in: Circle())
+        }
+        .buttonStyle(.plain).disabled(!available).opacity(available ? 1 : 0.25)
+        .accessibilityLabel(offset < 0 ? "上一张" : "下一张")
     }
 
     private func cell(_ item: ShotHistory.Entry, index: Int, now: Date) -> some View {
         let active = index == current
         let stamp = ShelfClock.stamp(item.date, now: now)
-        return Button { choose(item.id, .pin) } label: {
+        return Button { preview(item.id) } label: {
             VStack(alignment: .leading, spacing: 7) {
                 Image(decorative: item.thumbnail, scale: 1)
                     .resizable().scaledToFit().frame(maxWidth: .infinity).frame(height: 91)
@@ -325,7 +399,7 @@ private struct HistoryShelf: View {
         }
         .buttonStyle(.plain)
         .help("\(item.width) × \(item.height) 像素 · \(ShelfClock.full(item.date))\n右键查看更多操作")
-        .accessibilityLabel("贴图 \(index + 1)，\(item.width) × \(item.height)，\(stamp)")
+        .accessibilityLabel("预览第 \(index + 1) 张，\(item.width) × \(item.height)，\(stamp)")
         .accessibilityAddTraits(active ? .isSelected : [])
         .contextMenu {
             Button("新建贴图", systemImage: "pin") { choose(item.id, .pin) }
@@ -352,5 +426,35 @@ private struct HistoryShelf: View {
             }
         }
         .onContinuousHover { if case .active = $0 { selection.hover(item.id) } }
+    }
+}
+
+private struct HistoryPreview: View {
+    let history: ShotHistory
+    let item: ShotHistory.Entry
+    private final class Content: ObservableObject {
+        @Published var image: CGImage?
+        @Published var failed = false
+    }
+    @StateObject private var content = Content()
+
+    var body: some View {
+        Image(decorative: content.image ?? item.thumbnail, scale: 1)
+            .resizable().scaledToFit()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(alignment: .bottom) {
+                if content.failed { Text("无法读取大图，正在显示缩略图").padding(8).background(.black.opacity(0.8)) }
+            }
+            .task(id: item.date) {
+                content.image = nil
+                content.failed = false
+                do {
+                    try await Task.sleep(for: .milliseconds(65))
+                    content.image = try await history.preview(item)
+                } catch {
+                    if !Task.isCancelled { content.failed = true }
+                }
+            }
     }
 }

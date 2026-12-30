@@ -98,6 +98,12 @@ package final class ShotHistory: ObservableObject {
         try await read(id) { try Shot.decode($0).identified(by: id) }
     }
 
+    package func preview(_ item: Entry) async throws -> CGImage {
+        try await read(item.id) {
+            try Self.entry(id: item.id, date: item.date, data: $0, maxPixels: 2048).thumbnail
+        }
+    }
+
     package func png(_ id: UUID) async throws -> PNG {
         try await read(id) { bytes in
             guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
@@ -180,10 +186,10 @@ package final class ShotHistory: ObservableObject {
         return loaded
     }
 
-    private nonisolated static func entry(id: UUID, date: Date, data: Data) throws -> Entry {
+    private nonisolated static func entry(id: UUID, date: Date, data: Data, maxPixels: Int = 320) throws -> Entry {
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                         kCGImageSourceShouldCacheImmediately: true,
-                                        kCGImageSourceThumbnailMaxPixelSize: 320]
+                                        kCGImageSourceThumbnailMaxPixelSize: maxPixels]
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = info[kCGImagePropertyPixelWidth] as? Int,

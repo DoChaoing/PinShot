@@ -56,11 +56,12 @@ package struct Shortcut: Codable, Hashable {
     package static let defaults: [Command: Shortcut] = [
         .capture: Shortcut(kVK_ANSI_1, flags: .command)!,
         .paste: Shortcut(kVK_ANSI_2, flags: .command)!,
-        .history: Shortcut(kVK_ANSI_A, flags: [.command, .shift])!,
+        .history: Shortcut(kVK_ANSI_3, flags: .command)!,
         .toggle: Shortcut(kVK_ANSI_X, flags: [.command, .shift])!,
     ]
 
     package static let shifted = defaults.merging([
+        .history: Shortcut(kVK_ANSI_A, flags: [.command, .shift])!,
         .capture: Shortcut(kVK_ANSI_1, flags: [.command, .shift])!,
         .paste: Shortcut(kVK_ANSI_2, flags: [.command, .shift])!,
     ]) { _, new in new }
@@ -71,9 +72,14 @@ package struct Shortcut: Codable, Hashable {
         .toggle: Shortcut(kVK_ANSI_H, flags: [.control, .shift])!,
     ]
 
-    package static func load(_ data: Data?, legacy: Bool = true) -> [Command: Shortcut] {
+    package static func load(_ data: Data?, legacy: Bool = true, migrateHistory: Bool = false) -> [Command: Shortcut] {
         guard let data, var saved = try? JSONDecoder().decode([Command: Shortcut].self, from: data),
               saved.values.allSatisfy({ Shortcut($0.code, flags: $0.flags) == $0 }) else { return defaults }
+        if migrateHistory {
+            var oldDefaults = defaults
+            oldDefaults[.history] = shifted[.history]
+            if saved == oldDefaults { return defaults }
+        }
         guard legacy else { return saved }
         // Leave customized and deliberately cleared keys alone.
         let previous: [Command: Int] = [.capture: kVK_F1, .paste: kVK_F3, .toggle: kVK_F4]
@@ -162,15 +168,18 @@ package final class HotKeys: ObservableObject {
     @Published package private(set) var recording: Command?
     @Published package private(set) var warning: String?
 
-    private static let preference = "shortcuts.v2"
+    private static let preference = "shortcuts.v3"
     private var handler: EventHandlerRef?
     private var registrations: [Command: EventHotKeyRef] = [:]
     private var systemBindings: Set<Shortcut> = []
     private var action: ((Command) -> Void)?
 
     private init() {
-        let saved = UserDefaults.standard.data(forKey: Self.preference)
-        shortcuts = Shortcut.load(saved ?? UserDefaults.standard.data(forKey: "shortcuts.v1"), legacy: saved == nil)
+        let prefs = UserDefaults.standard
+        let current = prefs.data(forKey: Self.preference)
+        let saved = current ?? prefs.data(forKey: "shortcuts.v2")
+        shortcuts = Shortcut.load(saved ?? prefs.data(forKey: "shortcuts.v1"), legacy: saved == nil,
+                                  migrateHistory: current == nil)
     }
 
     package func start(action: @escaping (Command) -> Void) {
