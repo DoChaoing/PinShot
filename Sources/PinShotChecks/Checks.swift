@@ -29,6 +29,7 @@ struct Checks {
             try inlineEditing()
             try menuGlyph()
             try pins()
+            try pinZoom()
             try await pinEditing()
             try await recentShots()
             try swipe()

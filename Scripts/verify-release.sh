@@ -2,29 +2,17 @@
 # Inspect the actual ZIP, including when run again before uploading a release.
 set -euo pipefail
 archive="${1:-}"
-shift $(( $# > 0 ? 1 : 0 ))
-adhoc=0
-option=""
-for arg in "$@"; do
-    case "$arg" in
-        --ad-hoc) adhoc=1 ;;
-        --migrate-from-0.4.0) [[ -z "$option" ]] || { echo "用法：$0 安装包.zip [--ad-hoc] [--migrate-from-0.4.0]" >&2; exit 2; }; option="$arg" ;;
-        *) echo "用法：$0 安装包.zip [--ad-hoc] [--migrate-from-0.4.0]" >&2; exit 2 ;;
-    esac
-done
-[[ -f "$archive" ]] || { echo "用法：$0 安装包.zip [--ad-hoc] [--migrate-from-0.4.0]" >&2; exit 2; }
+[[ -f "$archive" ]] || { echo "用法：$0 安装包.zip [--self-signed] [--migrate-from-0.6.1]" >&2; exit 2; }
+shift
 [[ "$archive" == /* ]] || archive="$PWD/$archive"
 cd "$(dirname "$0")/.."
 source Scripts/signing.sh
+parse_release_options "$@"
 stage="$(mktemp -d "${TMPDIR:-/tmp}/pinshot-release.XXXXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 ditto -x -k "$archive" "$stage/new"
 candidate="$stage/new/PinShot.app"
-if [[ "$adhoc" == 1 ]]; then
-    verify_ad_hoc_release "$candidate"
-else
-    verify_release_signature "$candidate"
-fi
+verify_release_signature "$candidate" "$signing_mode"
 info="$candidate/Contents/Info.plist"
 version="$(plutil -extract CFBundleShortVersionString raw "$info")"
 [[ "$version" == "$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)" ]] ||
@@ -41,7 +29,7 @@ read -r previous digest <<< "$release"
 [[ "$release" != *$'\n'* && "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] ||
     fail "未找到唯一的公开安装包及 SHA-256。"
 check_version_order "$previous" "$version"
-check_migration "$previous" "${digest#sha256:}" "$option"
+check_migration "$previous" "${digest#sha256:}" "$migration"
 name="PinShot-$previous-arm64.zip"
 baseline="$PWD/dist/$previous/$name"
 if [[ ! -f "$baseline" ]]; then
@@ -55,18 +43,11 @@ ditto -x -k "$baseline" "$stage/old"
 old="$stage/old/PinShot.app"
 [[ "$(plutil -extract CFBundleShortVersionString raw "$old/Contents/Info.plist")" == "$previous" ]] ||
     fail "上一版安装包版本与 GitHub 标签不符。"
-if [[ "$previous" == 0.4.0 ]]; then
+if [[ "$previous" == 0.6.1 ]]; then
     codesign --verify --strict "$old"
-    if [[ "$adhoc" == 1 ]]; then
-        echo "已确认 0.4.0 → $version 临时签名发布。请提示用户升级后可能需要重新授权录屏。"
-    else
-        echo "已确认 0.4.0 → $version 首次签名迁移。请提示用户可能需要重新授权录屏。"
-    fi
-elif [[ "$adhoc" == 1 ]]; then
-    verify_ad_hoc_release "$old"
-    echo "已确认 $previous → $version 临时签名发布。请提示用户升级后可能需要重新授权录屏。"
+    echo "已确认 $previous → $version 首次签名迁移。请提示用户升级后可能需要重新授权录屏。"
 else
-    verify_release_signature "$old"
+    verify_release_signature "$old" "$signing_mode"
     verify_continuity "$old" "$candidate"
     echo "已验证 $previous 与 $version 双向满足对方的签名要求。"
 fi

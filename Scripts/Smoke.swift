@@ -1,8 +1,11 @@
 import AppKit
 
 // Ask Launch Services to launch only this build, then terminate just the new instance.
-let path = CommandLine.arguments.dropFirst().first ?? "dist/PinShot.app"
-let url = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+let developmentURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("dist/Development.noindex/PinShot.app", isDirectory: true).standardizedFileURL
+let url = CommandLine.arguments.dropFirst().first.map {
+    URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL
+} ?? developmentURL
 guard let identifier = Bundle(url: url)?.bundleIdentifier,
       ["local.pinshot.mac", "local.pinshot.mac.dev"].contains(identifier) else {
     print("请指定 PinShot.app 路径")
@@ -19,6 +22,28 @@ let config = NSWorkspace.OpenConfiguration()
 config.activates = false
 config.createsNewApplicationInstance = true
 
+// Launch Services registers even apps in .noindex folders. Only unregister the
+// project's test bundle after it exits, never the installed app or a custom path.
+@MainActor
+func unregisterTestBundle(at url: URL) {
+    guard url == developmentURL,
+          url.resolvingSymlinksInPath() == url,
+          let identifier = Bundle(url: url)?.bundleIdentifier, identifier == "local.pinshot.mac.dev",
+          !NSRunningApplication.runningApplications(withBundleIdentifier: identifier).contains(where: {
+              !$0.isTerminated && $0.bundleURL?.standardizedFileURL == url
+          }) else { return }
+    let tool = Process()
+    tool.executableURL = URL(fileURLWithPath: "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
+    tool.arguments = ["-u", url.path]
+    do { try tool.run() }
+    catch { print("无法运行 lsregister：\(error)"); exit(1) }
+    tool.waitUntilExit()
+    guard tool.terminationStatus == 0 else {
+        print("取消开发版注册失败，lsregister 退出码：\(tool.terminationStatus)")
+        exit(1)
+    }
+}
+
 @MainActor
 final class LaunchCheck {
     var application: NSRunningApplication?
@@ -33,8 +58,10 @@ final class LaunchCheck {
                 let ok = app.activationPolicy == .accessory && !app.isTerminated
                 print("PinShot 启动完成，PID \(app.processIdentifier)，菜单栏模式：\(ok)")
                 self.termination = app.observe(\.isTerminated, options: [.new]) { app, _ in
-                    if app.isTerminated {
+                    guard app.isTerminated else { return }
+                    DispatchQueue.main.async {
                         print("测试实例已退出")
+                        unregisterTestBundle(at: url)
                         exit(ok ? 0 : 1)
                     }
                 }

@@ -102,7 +102,7 @@ private struct SettingsView: View {
     @StateObject private var page: SettingsPage
     @Environment(\.colorScheme) private var appearance
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.1" }
+    private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.2" }
 
     init(keys: HotKeys, login: LoginItem, history: ShotHistory, preferences: Bool = false) {
         _keys = ObservedObject(wrappedValue: keys)

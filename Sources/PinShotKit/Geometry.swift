@@ -174,9 +174,21 @@ package enum PinGeometry {
                       width: width, height: height).contained(in: bounds)
     }
 
-    package static func zoom(_ frame: CGRect, natural: CGSize, scale: CGFloat, anchor: CGPoint) -> CGRect {
-        let minimum = min(1, 36 / max(natural.width, natural.height))
-        let factor = min(8, max(minimum, scale))
+    static func minimumScale(for size: CGSize) -> CGFloat {
+        let longSide = max(size.width, size.height)
+        // Leave room for the hover buttons and zoom badge. A very thin strip
+        // must still be shrinkable, and a small original must stay at 100%.
+        let usable = max(160 / longSide, 112 / size.width, 84 / size.height)
+        return min(1, usable, 360 / longSide)
+    }
+
+    package static func zoom(_ frame: CGRect, natural: CGSize, scale: CGFloat, anchor: CGPoint,
+                             maximumScale: CGFloat = 8) -> CGRect {
+        // Cropping a zoomed-out pin can start below the usual minimum.
+        // Scrolling down must never enlarge that crop.
+        let current = max(frame.width, frame.height) / max(natural.width, natural.height)
+        let minimum = min(current, minimumScale(for: natural))
+        let factor = min(8, maximumScale, max(minimum, scale))
         let width = max(1, natural.width * factor), height = max(1, natural.height * factor)
         let x = anchor.x - (anchor.x - frame.minX) * width / frame.width
         let y = anchor.y - (anchor.y - frame.minY) * height / frame.height

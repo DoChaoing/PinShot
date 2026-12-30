@@ -3,31 +3,26 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source Scripts/signing.sh
 identity="${PINSHOT_SIGN_IDENTITY:-}"
-mode=development
-adhoc=0
-output="$PWD/dist"
 if [[ $# -eq 0 ]]; then
-    :
-elif [[ $# -eq 1 && "$1" == "--versioned" ]]; then
-    mode=release
+    mode=development
+    output="$PWD/$development_dir"
+elif [[ "$1" == "--versioned" && $# -le 2 ]]; then
+    case "${2:-}" in
+        "") mode=developer-id ;;
+        --self-signed)
+            mode=self-signed
+            identity="${identity:-$self_signed_identity}" ;;
+        --ad-hoc) fail "已停用临时签名发布，请使用 --versioned --self-signed。" ;;
+        *) fail "用法：$0 [--versioned [--self-signed]]" ;;
+    esac
     version="$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)"
     [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-    output="$output/$version"
-elif [[ $# -eq 2 && "$1" == "--versioned" && "$2" == "--ad-hoc" ]]; then
-    mode=release
-    adhoc=1
-    version="$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)"
-    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-    output="$output/$version"
+    output="$PWD/$release_dir/$version"
 else
-    echo "用法：$0 [--versioned [--ad-hoc]]" >&2
+    echo "用法：$0 [--versioned [--self-signed]]" >&2
     exit 2
 fi
-if [[ "$adhoc" == 1 ]]; then
-    [[ -z "$identity" ]] || fail "--ad-hoc 临时签名发布不能同时指定 PINSHOT_SIGN_IDENTITY。"
-else
-    check_identity "$identity" "$mode"
-fi
+check_identity "$identity" "$mode"
 swift build -c release --product PinShot
 bin="$(swift build -c release --show-bin-path)"
 stage="$(mktemp -d "$PWD/.build/bundle.XXXXXX")"
@@ -45,14 +40,13 @@ fi
 plutil -lint "$bundle/Contents/Info.plist"
 swift Scripts/Icon.swift "$stage/PinShot.iconset"
 iconutil -c icns "$stage/PinShot.iconset" -o "$bundle/Contents/Resources/PinShot.icns"
-if [[ "$mode" == release && "$adhoc" == 0 ]]; then
-    codesign --force --options runtime --timestamp --sign "$identity" "$bundle"
-    verify_release_signature "$bundle"
-elif [[ "$mode" == release ]]; then
-    codesign --force --sign - --timestamp=none "$bundle"
-    verify_ad_hoc_release "$bundle"
-else
+if [[ "$mode" == development ]]; then
     codesign --force --sign "${identity:--}" --timestamp=none "$bundle"
+else
+    timestamp=--timestamp
+    if [[ "$mode" == self-signed ]]; then timestamp=--timestamp=none; fi
+    codesign --force --options runtime "$timestamp" --sign "$identity" "$bundle"
+    verify_release_signature "$bundle" "$mode"
 fi
 codesign --verify --strict --verbose=2 "$bundle"
 if [[ -e "$dest" ]]; then

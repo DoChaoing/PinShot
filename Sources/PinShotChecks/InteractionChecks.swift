@@ -251,7 +251,7 @@ extension Checks {
         try check(Shortcut.load(oldData, legacy: false) == oldBindings, "新方案不复写用户自定义及清除的历史快捷键")
         let reserved = Shortcut.systemBindings()
         print("默认组合与已启用的系统快捷键重叠：\(reserved.intersection(Shortcut.defaults.values).count)")
-        if let icon = NSImage(contentsOfFile: "dist/PinShot.app/Contents/Resources/PinShot.icns")
+        if let icon = NSImage(contentsOfFile: "dist/Development.noindex/PinShot.app/Contents/Resources/PinShot.icns")
             ?? NSImage(contentsOfFile: "/Applications/PinShot.app/Contents/Resources/PinShot.icns") {
             NSApp.applicationIconImage = icon
         }

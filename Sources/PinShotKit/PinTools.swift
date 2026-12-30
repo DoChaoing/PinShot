@@ -7,7 +7,7 @@ import Carbon.HIToolbox
 final class PinTools: NSPanel {
     private unowned let pin: PinPanel
     let editor: EditorCanvas
-    private var area: CGRect
+    private(set) var area: CGRect
     private var concealed = false
     private var export: Task<Void, Never>?
     private let bar: CaptureToolbar
@@ -44,7 +44,8 @@ final class PinTools: NSPanel {
         guard let view = pin.contentView else { return }
         editor.frame = view.bounds
         editor.autoresizingMask = [.width, .height]
-        view.addSubview(editor)
+        // Keep the pin's zoom feedback above the image while annotating.
+        view.addSubview(editor, positioned: .below, relativeTo: nil)
         editor.select(tool)
         editor.onChange = { [weak self] in
             guard let self else { return }
@@ -76,11 +77,18 @@ final class PinTools: NSPanel {
     // Keep the same screen pixels under the crop, even after dragging a cropped pin.
     private func adjust(to target: CGRect) {
         guard target != area else { return }
+        pin.stopZooming()
         let frame = pin.frame
         let sx = frame.width / area.width, sy = frame.height / area.height
-        let next = CGRect(x: frame.minX + (target.minX - area.minX) * sx,
+        var next = CGRect(x: frame.minX + (target.minX - area.minX) * sx,
                           y: frame.maxY - (target.maxY - area.minY) * sy,
                           width: max(1, target.width * sx), height: max(1, target.height * sy))
+        // Undoing a crop after magnifying a detail can restore a huge image.
+        let limit = pin.maximumScale(for: target.size)
+        if max(sx, sy) > limit {
+            next = PinGeometry.zoom(next, natural: target.size, scale: limit,
+                                    anchor: CGPoint(x: frame.midX, y: frame.midY), maximumScale: limit)
+        }
         area = target
         pin.setFrame(next, display: true)
     }

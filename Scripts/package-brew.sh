@@ -3,30 +3,19 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source Scripts/signing.sh
 
-local_mode=0
-adhoc=0
-migrate=""
-for arg in "$@"; do
-    case "$arg" in
-        --local) local_mode=1 ;;
-        --ad-hoc) adhoc=1 ;;
-        --migrate-from-0.4.0) migrate="$arg" ;;
-        *) fail "用法：$0 [--local | [--ad-hoc] [--migrate-from-0.4.0]]" ;;
-    esac
-done
-[[ "$local_mode" == 0 || ( "$adhoc" == 0 && -z "$migrate" ) ]] ||
-    fail "--local 不能与发布选项同时使用。"
-
 version="$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-app="$PWD/dist/$version/PinShot.app"
-expected_id="$release_id"
-if [[ "$local_mode" == 1 ]]; then
-    app="$PWD/dist/PinShot.app"
+if [[ "${1:-}" == --local ]]; then
+    [[ $# -eq 1 ]] || fail "--local 不能与发布选项同时使用。"
+    app="$PWD/$development_dir/PinShot.app"
     expected_id="$development_id"
+else
+    parse_release_options "$@"
+    app="$PWD/$release_dir/$version/PinShot.app"
+    expected_id="$release_id"
 fi
 info="$app/Contents/Info.plist"
-[[ -f "$info" ]] || fail "缺少 ${app}。正式构建用 ./Scripts/build.sh --versioned [--ad-hoc]，本地测试用 ./Scripts/build.sh。"
+[[ -f "$info" ]] || fail "缺少 ${app}。发布构建用 ./Scripts/build.sh --versioned [--self-signed]，本地测试用 ./Scripts/build.sh。"
 [[ "$(plutil -extract CFBundleIdentifier raw "$info")" == "$expected_id" ]] ||
     fail "应用标识不符，请重新构建。"
 [[ "$(plutil -extract CFBundleShortVersionString raw "$info")" == "$version" ]]
@@ -37,18 +26,12 @@ codesign --verify --strict "$app"
 stage="$(mktemp -d "$PWD/dist/brew.XXXXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 if [[ "$expected_id" == "$release_id" ]]; then
-    if [[ "$adhoc" == 1 ]]; then
-        verify_ad_hoc_release "$app"
-    else
-        verify_release_signature "$app"
-    fi
+    verify_release_signature "$app" "$signing_mode"
     name="PinShot-$version-arm64.zip"
     ditto -c -k --keepParent "$app" "$stage/$name"
-    verify_args=()
-    [[ "$adhoc" == 1 ]] && verify_args+=(--ad-hoc)
-    [[ -n "$migrate" ]] && verify_args+=("$migrate")
-    ./Scripts/verify-release.sh "$stage/$name" "${verify_args[@]}"
+    ./Scripts/verify-release.sh "$stage/$name" "$@"
     (cd "$stage" && shasum -a 256 "$name" > "$name.sha256")
+    mkdir -p "$PWD/dist/$version"
     mv "$stage/$name" "$stage/$name.sha256" "$PWD/dist/$version/"
     cat "$PWD/dist/$version/$name.sha256"
     exit 0

@@ -74,7 +74,8 @@ package final class PinPanel: NSPanel {
     package private(set) var shot: Shot
     private let canvas: PinView
     private var refreshLink: CADisplayLink?
-    private var pendingZoom: (factor: CGFloat, anchor: CGPoint)?
+    private var pendingZoom: CGRect?
+    private var preciseFrame: CGRect?
     var onClose: ((PinPanel) -> Void)?
     var onEdit: ((PinPanel) -> Void)?
     var onChange: ((Shot) -> Void)?
@@ -83,7 +84,12 @@ package final class PinPanel: NSPanel {
     package var editor: EditorCanvas? { editing?.editor }
     package var toolsView: NSView? { editing?.contentView }
     package func waitForRender() async { await editing?.waitForRender() }
-    package var scale: CGFloat { frame.width / shot.size.width }
+    private var naturalSize: CGSize { editing?.area.size ?? shot.size }
+    private var canZoom: Bool {
+        guard let editor else { return true }
+        return !editor.isDrawing && !editor.isTyping && !editor.exporting
+    }
+    package var scale: CGFloat { scale(of: zoomFrame) }
 
     package init(shot: Shot, frame: CGRect, alwaysOnTop: Bool = true) {
         self.shot = shot
@@ -119,18 +125,47 @@ package final class PinPanel: NSPanel {
         super.orderOut(sender)
     }
 
-    private func stopZooming() {
+    func stopZooming() {
         refreshLink?.invalidate()
         refreshLink = nil
         pendingZoom = nil
     }
 
+    // AppKit rounds window sizes up to whole points. Keep fractional input
+    // across frames, but use the real window again after a drag or a crop.
+    private func windowFrame(_ rect: CGRect) -> CGRect {
+        CGRect(x: rect.minX.rounded(), y: rect.minY.rounded(),
+               width: rect.width.rounded(), height: rect.height.rounded())
+    }
+
+    private var zoomFrame: CGRect {
+        if let preciseFrame, windowFrame(preciseFrame) == frame { return preciseFrame }
+        return frame
+    }
+
+    private func scale(of rect: CGRect) -> CGFloat {
+        let size = naturalSize
+        return size.width >= size.height ? rect.width / size.width : rect.height / size.height
+    }
+
+    func maximumScale(for size: CGSize) -> CGFloat {
+        let display = screen?.frame.size ?? CGSize(width: 2560, height: 1600)
+        return min(8, display.width * 1.5 / size.width, display.height * 1.5 / size.height)
+    }
+
+    private func zoomTarget(from rect: CGRect, scale: CGFloat, anchor: CGPoint) -> CGRect {
+        PinGeometry.zoom(rect, natural: naturalSize, scale: scale, anchor: anchor,
+                         maximumScale: maximumScale(for: naturalSize))
+    }
+
     // The first tick responds immediately. During a burst, consume all accumulated
     // input at the display's cadence, then disconnect on the first idle frame.
     package func queueZoom(by factor: CGFloat, anchor: CGPoint) {
-        guard editing == nil, factor.isFinite, factor > 0, factor != 1 else { return }
+        guard canZoom, factor.isFinite, factor > 0, factor != 1 else { return }
+        let base = pendingZoom ?? zoomFrame
+        let target = zoomTarget(from: base, scale: scale(of: base) * factor, anchor: anchor)
         if refreshLink == nil {
-            zoom(to: scale * factor, anchor: anchor)
+            applyZoom(target)
             let link = canvas.displayLink(target: self, selector: #selector(displayTick(_:)))
             if let fps = screen?.maximumFramesPerSecond, fps > 60, !ProcessInfo.processInfo.isLowPowerModeEnabled {
                 let peak = Float(min(120, fps))
@@ -139,27 +174,39 @@ package final class PinPanel: NSPanel {
             link.add(to: .main, forMode: .common)
             refreshLink = link
         } else {
-            pendingZoom = ((pendingZoom?.factor ?? 1) * factor, anchor)
+            pendingZoom = target
         }
     }
 
     @objc private func displayTick(_ sender: CADisplayLink) { flushZoom() }
 
     package func flushZoom() {
-        guard let next = pendingZoom else { stopZooming(); return }
+        guard canZoom, let next = pendingZoom else { stopZooming(); return }
         pendingZoom = nil
-        zoom(to: scale * next.factor, anchor: next.anchor)
+        applyZoom(next)
     }
 
     package func zoom(to scale: CGFloat, anchor: CGPoint? = nil) {
-        guard editing == nil else { return }
-        let center = CGPoint(x: frame.midX, y: frame.midY)
-        // Bound the backing store even for very large images pasted from other applications.
-        let display = screen?.frame.size ?? CGSize(width: 2560, height: 1600)
-        let limit = min(display.width * 1.5 / shot.size.width, display.height * 1.5 / shot.size.height)
-        let target = PinGeometry.zoom(frame, natural: shot.size, scale: min(scale, limit), anchor: anchor ?? center)
-        if target != frame { setFrame(target, display: false) }
-        canvas.flash("\(Int((self.scale * 100).rounded()))%", symbol: "arrow.up.left.and.arrow.down.right")
+        guard canZoom, scale.isFinite else { return }
+        stopZooming()
+        let base = zoomFrame
+        let center = CGPoint(x: base.midX, y: base.midY)
+        applyZoom(zoomTarget(from: base, scale: scale, anchor: anchor ?? center))
+    }
+
+    private func applyZoom(_ target: CGRect) {
+        preciseFrame = target
+        let next = windowFrame(target)
+        if next != frame {
+            setFrame(next, display: false)
+            editor?.needsDisplay = true
+            editing?.layoutBar()
+        }
+        let ratio = scale(of: target)
+        let percent = Int((ratio * 100).rounded())
+        let minimum = PinGeometry.minimumScale(for: naturalSize)
+        let label = ratio <= minimum + 0.000001 ? "已到最小" : "\(percent)%"
+        canvas.flash(label, symbol: "arrow.up.left.and.arrow.down.right")
     }
 
     package func setOpacity(_ value: CGFloat) {
@@ -197,6 +244,7 @@ package final class PinPanel: NSPanel {
 
     func finishEditing(_ result: Shot?) {
         guard let editing else { return }
+        stopZooming()
         editing.detach()
         self.editing = nil
         if let result { shot = result.identified(by: shot.id) }
@@ -217,9 +265,9 @@ package final class PinPanel: NSPanel {
     }
 
     @objc private func chooseOpacity(_ item: NSMenuItem) { setOpacity(CGFloat(item.tag) / 100) }
-    @objc private func originalSize() { stopZooming(); zoom(to: 1) }
-    @objc private func zoomIn() { stopZooming(); zoom(to: scale * 1.2) }
-    @objc private func zoomOut() { stopZooming(); zoom(to: scale / 1.2) }
+    @objc private func originalSize() { zoom(to: 1) }
+    @objc private func zoomIn() { zoom(to: scale * 1.2) }
+    @objc private func zoomOut() { zoom(to: scale / 1.2) }
     @objc func copyShot() { ImageActions.copy(shot) }
     @objc func editShot() { beginEditing() }
     @objc private func openEditor() { onEdit?(self) }
@@ -264,6 +312,16 @@ package final class PinPanel: NSPanel {
     }
 
     package override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if canZoom, flags == .command || (flags == [.command, .shift] && (key == "+" || key == "=")) {
+            switch key {
+            case "0": originalSize(); return true
+            case "=", "+": zoomIn(); return true
+            case "-": zoomOut(); return true
+            default: break
+            }
+        }
         if let editing {
             if let field = firstResponder as? NSTextView {
                 if field.handleEditingShortcut(event) { return true }
@@ -271,20 +329,16 @@ package final class PinPanel: NSPanel {
             }
             return editing.handle(event) || super.performKeyEquivalent(with: event)
         }
-        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if flags.isEmpty, let tool = EditTool.matching(event.charactersIgnoringModifiers) {
             beginEditing(tool)
             return true
         }
-        if flags == .command || (flags == [.command, .shift] && event.charactersIgnoringModifiers == "+") {
-            switch event.charactersIgnoringModifiers?.lowercased() {
+        if flags == .command {
+            switch key {
             case "c": copyShot()
             case "e": editShot()
             case "s": saveShot()
             case "w": close()
-            case "0": originalSize()
-            case "=", "+": zoomIn()
-            case "-": zoomOut()
             default: return super.performKeyEquivalent(with: event)
             }
             return true
@@ -293,8 +347,52 @@ package final class PinPanel: NSPanel {
     }
 
     package override func sendEvent(_ event: NSEvent) {
+        // Handle gestures once for the whole pin, including hover buttons and
+        // the annotation canvas, without activating the app or a global monitor.
+        if event.type == .scrollWheel || event.type == .magnify, canZoom {
+            handleZoomGesture(event)
+            return
+        }
+        if event.type == .leftMouseDown { stopZooming() }
         if event.type == .keyDown, !(firstResponder is NSTextView), performKeyEquivalent(with: event) { return }
         super.sendEvent(event)
+    }
+
+    fileprivate func handleZoomGesture(_ event: NSEvent) {
+        guard canZoom else { return }
+        if event.phase.contains(.cancelled) { stopZooming(); return }
+        defer {
+            if event.phase.contains(.ended) {
+                flushZoom()
+                stopZooming()
+            }
+        }
+        let point = event.locationInWindow
+        let anchor = (event.window?.convertPoint(toScreen: point) ?? point).clamped(to: frame)
+        if event.type == .magnify {
+            queueZoom(by: 1 + event.magnification, anchor: anchor)
+            return
+        }
+        guard event.momentumPhase.isEmpty else { return }
+        let precise = event.hasPreciseScrollingDeltas
+        // Some smooth wheels only report a fractional line delta before
+        // accumulating their first whole point.
+        let fractional = precise && event.scrollingDeltaY == 0 && !event.phase.contains(.ended)
+        let dy = fractional ? event.deltaY : event.scrollingDeltaY
+        let dx = fractional ? event.deltaX : event.scrollingDeltaX
+        guard dy.isFinite, dy != 0, abs(dy) >= abs(dx) else { return }
+        let step = dy * (precise && !fractional ? 0.006 : 0.09)
+        if event.modifierFlags.contains(.option) {
+            setOpacity(alphaValue + step)
+            return
+        }
+        let direction = event.isDirectionInvertedFromDevice ? -step : step
+        let factor = exp(max(-0.5, min(0.5, direction)))
+        if precise {
+            queueZoom(by: factor, anchor: anchor)
+        } else {
+            zoom(to: scale * factor, anchor: anchor)
+        }
     }
 
     package override func cancelOperation(_ sender: Any?) {
@@ -344,7 +442,7 @@ private final class PinView: NSView {
         }
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
                                        owner: self, userInfo: nil))
-        setAccessibilityLabel("贴图，⌘E 原位标注，右键查看更多操作")
+        setAccessibilityLabel("贴图，滚动或捏合缩放，⌘0 恢复原始大小，⌘E 原位标注，右键查看更多操作")
     }
 
     required init?(coder: NSCoder) { nil }
@@ -416,6 +514,10 @@ private final class PinView: NSView {
     }
     override func smartMagnify(with event: NSEvent) { panel?.beginEditing() }
 
+    // AppKit can also deliver a gesture directly through the responder chain.
+    override func scrollWheel(with event: NSEvent) { panel?.handleZoomGesture(event) }
+    override func magnify(with event: NSEvent) { panel?.handleZoomGesture(event) }
+
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2 && panel?.editor == nil {
             panel?.close()
@@ -424,23 +526,6 @@ private final class PinView: NSView {
             panel?.performDrag(with: event)
             panel?.restoreTools()
         }
-    }
-
-    override func scrollWheel(with event: NSEvent) {
-        guard let panel, panel.editor == nil, event.scrollingDeltaY != 0, event.momentumPhase.isEmpty else { return }
-        let step = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.006 : 0.09)
-        if event.modifierFlags.contains(.option) {
-            panel.setOpacity(panel.alphaValue + step)
-        } else {
-            panel.queueZoom(by: exp(max(-0.5, min(0.5, step))),
-                            anchor: panel.convertPoint(toScreen: event.locationInWindow))
-        }
-    }
-
-    override func magnify(with event: NSEvent) {
-        guard let panel else { return }
-        panel.queueZoom(by: 1 + event.magnification,
-                        anchor: panel.convertPoint(toScreen: event.locationInWindow))
     }
 
     func flash(_ text: String, symbol: String) {
