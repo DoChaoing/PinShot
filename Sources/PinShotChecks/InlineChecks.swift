@@ -181,7 +181,11 @@ extension Checks {
     }
 
     static func menuGlyph() throws {
-        let symbol = StatusGlyph.make()
+        let button = NSStatusBarButton(frame: .zero)
+        StatusGlyph.configure(button)
+        try check(button.toolTip == nil, "菜单栏图钉不弹出悬停提示")
+        try check(button.accessibilityLabel() == "PinShot 截图与贴图", "菜单栏图钉保留辅助功能标签")
+        guard let symbol = button.image else { throw CheckFailure("菜单栏图标缺失") }
         try check(symbol.isTemplate && symbol.size == CGSize(width: 18, height: 18), "菜单栏使用原生模板图标")
         let sample = NSView(frame: CGRect(x: 0, y: 0, width: 240, height: 56))
         for n in 0...1 {

@@ -24,8 +24,7 @@ package final class AppController: NSObject, NSApplicationDelegate, NSMenuDelega
 
     package func applicationDidFinishLaunching(_ notification: Notification) {
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        status.button?.image = StatusGlyph.make()
-        status.button?.toolTip = "PinShot · 截图与贴图 · 图钉上双指下滑可截图"
+        if let button = status.button { StatusGlyph.configure(button) }
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.delegate = self

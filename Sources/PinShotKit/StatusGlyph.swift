@@ -4,7 +4,14 @@ import AppKit
 /// rasterizes it at the scale of the menu bar that is displaying it.
 @MainActor
 package enum StatusGlyph {
-    package static func make() -> NSImage {
+    package static func configure(_ button: NSStatusBarButton) {
+        button.image = make()
+        // A hover tooltip can linger over other windows or appear in a capture.
+        // Keep the gesture instructions in Settings and the button readable by VoiceOver.
+        button.setAccessibilityLabel("PinShot 截图与贴图")
+    }
+
+    private static func make() -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             ctx.saveGState()

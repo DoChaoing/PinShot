@@ -4,7 +4,7 @@ PinShot 是一款原生 macOS 菜单栏截图与贴图工具。按 **⌘1** 框�
 
 应用使用 Swift、AppKit、SwiftUI 和系统框架实现，全程离线运行，无第三方依赖。预编译版适用于 **Apple Silicon（arm64）和 macOS 14 或更高版本**。
 
-> **[0.6.0 新功能](https://github.com/DoChaoing/PinShot/releases/tag/v0.6.0)**：右键贴图可取消「始终置顶」，设置中可关闭「新贴图默认置顶」。在最近贴图中按 **⌘C** 直接复制、**⌘S** 另存。截图时按 **⌘A** 选中当前屏幕，拖动时按 **Esc** 恢复选区，按住 **Shift** 辅助标注。
+> **[0.6.1 修复](https://github.com/DoChaoing/PinShot/releases/tag/v0.6.1)**：移除菜单栏图钉的悬停提示，避免提示框残留在屏幕或截图中。双指下滑截图仍可使用，手势说明见「设置与使用帮助 → 偏好与隐私」。
 
 ![最近贴图选择器](Docs/history.png)
 
@@ -21,7 +21,7 @@ open /Applications/PinShot.app
 
 也可从 [GitHub Releases](https://github.com/DoChaoing/PinShot/releases/latest) 下载 `PinShot-版本号-arm64.zip`，解压后将 `PinShot.app` 拖入「应用程序」。
 
-**首次打开：** 0.6.0 使用临时签名（ad hoc），未做 Developer ID 签名或 Apple 公证。macOS 可能拦截启动。确认下载来源可信后，可在「系统设置 → 隐私与安全性」查看本次拦截提示。建议从安装后的固定路径设置录屏权限和登录项。**从 0.5.0 或更早版本升级后，可能需要[重新授权录屏](#启动与授权)。**
+**首次打开：** 0.6.1 使用临时签名（ad hoc），未做 Developer ID 签名或 Apple 公证。macOS 可能拦截启动。确认下载来源可信后，可在「系统设置 → 隐私与安全性」查看本次拦截提示。建议从安装后的固定路径设置录屏权限和登录项。**从 0.6.0 或更早版本升级后，可能需要[重新授权录屏](#启动与授权)。**
 
 升级或卸载前请先保存贴图并退出 PinShot。最近贴图已写入本机，退出不会清空；未完成的编辑会丢失。
 
